@@ -22,7 +22,12 @@ import {
   Cloud,
   AlertTriangle,
   RefreshCw,
-  Database
+  Database,
+  Presentation,
+  Bot,
+  Film,
+  Globe,
+  Dna
 } from 'lucide-react';
 import { JobOffer, UserProfile } from '../types';
 import { UserAccount, calculateTrialDaysRemaining } from '../types/auth';
@@ -42,6 +47,11 @@ interface HeaderProps {
   onOpenWelcome: () => void;
   onOpenTrialModal: () => void;
   onOpenExportProject: () => void;
+  onOpenPrdPresentation?: () => void;
+  onOpenChatbot?: () => void;
+  onOpenMediaStudio?: () => void;
+  onOpenMarketIntel?: () => void;
+  onOpenBioScience?: () => void;
   onLogout: () => void;
 }
 
@@ -57,6 +67,11 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenWelcome,
   onOpenTrialModal,
   onOpenExportProject,
+  onOpenPrdPresentation,
+  onOpenChatbot,
+  onOpenMediaStudio,
+  onOpenMarketIntel,
+  onOpenBioScience,
   onLogout
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -134,6 +149,43 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           {/* In-App PWA Install Button */}
           <PWAInstallButton />
+
+          {/* PRD Vidéo & PowerPoint Button */}
+          {onOpenPrdPresentation && (
+            <button
+              onClick={onOpenPrdPresentation}
+              className="flex items-center gap-1.5 bg-gradient-to-r from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600 text-white border border-red-500/80 px-2.5 py-1 rounded-full cursor-pointer transition-all shadow-sm font-semibold text-[11px]"
+              title="Consulter le PRD Exécutif en Vidéo et télécharger le Diaporama PowerPoint (.pptx)"
+            >
+              <Presentation className="w-3.5 h-3.5 text-white" />
+              <span className="hidden sm:inline">PRD Vidéo & PPT</span>
+              <span className="sm:hidden">PRD</span>
+            </button>
+          )}
+
+          {/* Market Intel (Search & Maps) */}
+          {onOpenMarketIntel && (
+            <button
+              onClick={onOpenMarketIntel}
+              className="hidden lg:flex items-center gap-1.5 bg-blue-950/80 hover:bg-blue-900 text-blue-200 border border-blue-700/80 px-2.5 py-1 rounded-full cursor-pointer transition-colors shadow-sm font-semibold text-[11px]"
+              title="Intelligence marché Google Search & Maps Vaud"
+            >
+              <Globe className="w-3.5 h-3.5 text-blue-400" />
+              <span>Veille & Carto</span>
+            </button>
+          )}
+
+          {/* BioScience Hub */}
+          {onOpenBioScience && (
+            <button
+              onClick={onOpenBioScience}
+              className="hidden xl:flex items-center gap-1.5 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-200 border border-emerald-700/80 px-2.5 py-1 rounded-full cursor-pointer transition-colors shadow-sm font-semibold text-[11px]"
+              title="BioScience & Health Valley : UniProt, AlphaFold DB & PubMed"
+            >
+              <Dna className="w-3.5 h-3.5 text-emerald-400" />
+              <span>BioScience Hub</span>
+            </button>
+          )}
 
           {/* Export Windows Coursera Button */}
           <button
@@ -342,6 +394,29 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* CTA Buttons */}
         <div className="flex items-center gap-2">
+          {onOpenChatbot && (
+            <button
+              onClick={onOpenChatbot}
+              className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-3 py-2 rounded-lg shadow-md flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Coach Carrière IA (Multi-turn Gemini & transcription audio)"
+            >
+              <Bot className="w-3.5 h-3.5 text-indigo-200" />
+              <span className="hidden sm:inline">Coach IA</span>
+              <span className="sm:hidden">Coach</span>
+            </button>
+          )}
+
+          {onOpenMediaStudio && (
+            <button
+              onClick={onOpenMediaStudio}
+              className="bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-lg shadow-sm hidden md:flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Studio Média : Portraits IA Nano Banana et Vidéos Veo 3"
+            >
+              <Film className="w-3.5 h-3.5 text-amber-400" />
+              <span>Studio Média</span>
+            </button>
+          )}
+
           <button
             onClick={onOpenNewOffer}
             className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-2 rounded-lg shadow-md flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -485,6 +560,71 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             <div className="grid grid-cols-2 gap-2 text-xs">
+              {onOpenChatbot && (
+                <button
+                  onClick={() => {
+                    onOpenChatbot();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="p-2.5 rounded-lg bg-indigo-900/80 border border-indigo-700/60 text-indigo-100 flex items-center justify-center gap-1.5 cursor-pointer font-bold shadow-sm"
+                >
+                  <Bot className="w-4 h-4 text-indigo-400" />
+                  <span>Coach Carrière IA</span>
+                </button>
+              )}
+
+              {onOpenMediaStudio && (
+                <button
+                  onClick={() => {
+                    onOpenMediaStudio();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="p-2.5 rounded-lg bg-amber-950/80 border border-amber-700/60 text-amber-200 flex items-center justify-center gap-1.5 cursor-pointer font-bold shadow-sm"
+                >
+                  <Film className="w-4 h-4 text-amber-400" />
+                  <span>Studio Média</span>
+                </button>
+              )}
+
+              {onOpenMarketIntel && (
+                <button
+                  onClick={() => {
+                    onOpenMarketIntel();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="p-2.5 rounded-lg bg-blue-950/80 border border-blue-700/60 text-blue-200 flex items-center justify-center gap-1.5 cursor-pointer font-semibold"
+                >
+                  <Globe className="w-4 h-4 text-blue-400" />
+                  <span>Veille & Carto</span>
+                </button>
+              )}
+
+              {onOpenBioScience && (
+                <button
+                  onClick={() => {
+                    onOpenBioScience();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="p-2.5 rounded-lg bg-emerald-950/80 border border-emerald-700/60 text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer font-semibold"
+                >
+                  <Dna className="w-4 h-4 text-emerald-400" />
+                  <span>BioScience Hub</span>
+                </button>
+              )}
+
+              {onOpenPrdPresentation && (
+                <button
+                  onClick={() => {
+                    onOpenPrdPresentation();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="p-2 rounded-lg bg-gradient-to-r from-red-600 to-rose-700 text-white flex items-center justify-center gap-1.5 cursor-pointer font-bold col-span-2 shadow-sm"
+                >
+                  <Presentation className="w-3.5 h-3.5 text-white" />
+                  <span>PRD Exécutif (Vidéo & PowerPoint)</span>
+                </button>
+              )}
+
               <button
                 onClick={() => {
                   onOpenVideoGuide();

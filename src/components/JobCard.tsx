@@ -100,14 +100,14 @@ export const JobCard: React.FC<JobCardProps> = ({
 
   return (
     <div
-      className={`rounded-xl border transition-all duration-200 bg-white dark:bg-slate-900 shadow-xs hover:shadow-md flex flex-col justify-between ${
+      className={`rounded-2xl border transition-all duration-300 bg-white dark:bg-slate-900 shadow-xs hover:shadow-xl hover:-translate-y-1 flex flex-col justify-between group ${
         is100
-          ? 'border-emerald-300 dark:border-emerald-800/80 ring-1 ring-emerald-400/20'
+          ? 'border-emerald-300 dark:border-emerald-800/80 ring-1 ring-emerald-400/20 hover:border-emerald-500'
           : isOptionB
-          ? 'border-amber-300 dark:border-amber-800/80 ring-1 ring-amber-400/20'
+          ? 'border-amber-300 dark:border-amber-800/80 ring-1 ring-amber-400/20 hover:border-amber-500'
           : isEliminated
           ? 'border-slate-200 dark:border-slate-800 opacity-80 bg-slate-50/50 dark:bg-slate-950/40'
-          : 'border-slate-200 dark:border-slate-800'
+          : 'border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
       }`}
     >
       <div className="p-5">

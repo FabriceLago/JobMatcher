@@ -12,7 +12,8 @@ import {
   ArrowRight,
   X,
   MapPin,
-  Briefcase
+  Briefcase,
+  Presentation
 } from 'lucide-react';
 
 interface WelcomeModalProps {
@@ -21,6 +22,7 @@ interface WelcomeModalProps {
   onStartUploadCV: () => void;
   onWatchVideoDemo: () => void;
   onExploreDashboard: () => void;
+  onOpenPrdPresentation?: () => void;
 }
 
 export const WelcomeModal: React.FC<WelcomeModalProps> = ({
@@ -28,7 +30,8 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
   onClose,
   onStartUploadCV,
   onWatchVideoDemo,
-  onExploreDashboard
+  onExploreDashboard,
+  onOpenPrdPresentation
 }) => {
   const [dontShowAgain, setDontShowAgain] = useState(false);
 
@@ -208,7 +211,21 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
             <span>Ne plus afficher ce message au démarrage</span>
           </label>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+            {onOpenPrdPresentation && (
+              <button
+                onClick={() => {
+                  onClose();
+                  onOpenPrdPresentation();
+                }}
+                className="px-3 py-2 text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 font-semibold rounded-xl border border-red-300 dark:border-red-900/60 bg-red-50/50 dark:bg-red-950/30 hover:bg-red-100/50 transition-colors flex items-center gap-1.5 cursor-pointer"
+                title="Consulter le PRD Exécutif en Vidéo et télécharger le Diaporama PowerPoint"
+              >
+                <Presentation className="w-3.5 h-3.5" />
+                <span>PRD Vidéo & PPT</span>
+              </button>
+            )}
+
             <button
               onClick={handleVideoDemo}
               className="px-3.5 py-2 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-semibold rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5 cursor-pointer"

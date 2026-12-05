@@ -15,6 +15,8 @@ def create_project_zip(output_path="/tmp/SaaS_Coursea_JobMatcher_Swiss.zip", roo
         "metadata.json",
         "README.md",
         "GUIDE_EXPLOITATION_SAAS_SUISSE.md",
+        "PRD_JOB_MATCHER_SUISSE.md",
+        "Job_Matcher_Suisse_PRD_Presentation.pptx",
         "firestore.rules",
         ".env.example"
     ]

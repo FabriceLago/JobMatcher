@@ -12,6 +12,7 @@ import { WelcomeModal } from './components/WelcomeModal';
 import { LoginPage } from './components/LoginPage';
 import { TrialModal } from './components/TrialModal';
 import { ExportProjectModal } from './components/ExportProjectModal';
+import { PrdPresentationModal } from './components/PrdPresentationModal';
 import { JobRadarView } from './components/JobRadarView';
 import { InterviewCoachView } from './components/InterviewCoachView';
 import { OrpJournalView } from './components/OrpJournalView';
@@ -98,6 +99,7 @@ export default function App() {
   const [selectedJobForDossier, setSelectedJobForDossier] = useState<JobOffer | null>(null);
   const [isDossierModalOpen, setIsDossierModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isPrdModalOpen, setIsPrdModalOpen] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
 
   const showToast = (message: string, type: 'success' | 'info' | 'warning' = 'success') => {
@@ -528,6 +530,7 @@ export default function App() {
         onOpenWelcome={() => setIsWelcomeModalOpen(true)}
         onOpenTrialModal={() => setIsTrialModalOpen(true)}
         onOpenExportProject={() => setIsExportModalOpen(true)}
+        onOpenPrdPresentation={() => setIsPrdModalOpen(true)}
         onLogout={handleLogout}
       />
 
@@ -544,6 +547,7 @@ export default function App() {
             onOpenVideoGuide={() => setIsVideoGuideOpen(true)}
             onOpenWelcome={() => setIsWelcomeModalOpen(true)}
             onOpenTrialModal={() => setIsTrialModalOpen(true)}
+            onOpenPrdPresentation={() => setIsPrdModalOpen(true)}
             onOpenDossier={handleOpenDossier}
             onOpenOptionB={handleOpenOptionB}
             onUpdateStatus={handleUpdateStatus}
@@ -704,6 +708,7 @@ export default function App() {
         onStartUploadCV={() => setIsUploadCVModalOpen(true)}
         onWatchVideoDemo={() => setIsVideoGuideOpen(true)}
         onExploreDashboard={() => setActiveTab('dashboard')}
+        onOpenPrdPresentation={() => setIsPrdModalOpen(true)}
       />
 
       {currentUser && (
@@ -732,6 +737,11 @@ export default function App() {
         isOpen={isExportModalOpen}
         onClose={() => setIsExportModalOpen(false)}
         onCopyNotice={msg => showToast(msg, 'info')}
+      />
+
+      <PrdPresentationModal
+        isOpen={isPrdModalOpen}
+        onClose={() => setIsPrdModalOpen(false)}
       />
     </div>
   );

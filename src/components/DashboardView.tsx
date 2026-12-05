@@ -14,7 +14,12 @@ import {
   Upload,
   FileText,
   Play,
-  Radar
+  Radar,
+  Presentation,
+  Bot,
+  Film,
+  Globe,
+  Dna
 } from 'lucide-react';
 import { JobOffer, JobStatus, UserProfile } from '../types';
 import { UserAccount } from '../types/auth';
@@ -31,6 +36,11 @@ interface DashboardViewProps {
   onOpenVideoGuide?: () => void;
   onOpenWelcome?: () => void;
   onOpenTrialModal?: () => void;
+  onOpenPrdPresentation?: () => void;
+  onOpenChatbot?: () => void;
+  onOpenMediaStudio?: () => void;
+  onOpenMarketIntel?: () => void;
+  onOpenBioScience?: () => void;
   onOpenDossier: (job: JobOffer) => void;
   onOpenOptionB: (job: JobOffer) => void;
   onUpdateStatus: (jobId: string, newStatus: JobStatus) => void;
@@ -50,6 +60,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenVideoGuide,
   onOpenWelcome,
   onOpenTrialModal,
+  onOpenPrdPresentation,
+  onOpenChatbot,
+  onOpenMediaStudio,
+  onOpenMarketIntel,
+  onOpenBioScience,
   onOpenDossier,
   onOpenOptionB,
   onUpdateStatus,
@@ -110,13 +125,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-fade-in">
       {/* Onboarding Callout if no CV uploaded yet */}
       {!userProfile.hasCvUploaded && (
-        <div className="bg-gradient-to-r from-red-950 via-slate-900 to-red-950 rounded-2xl p-6 border border-red-600/60 shadow-xl text-white flex flex-col md:flex-row md:items-center justify-between gap-5">
+        <div className="bg-gradient-to-r from-red-950 via-slate-900 to-red-950 rounded-2xl p-6 border border-red-600/60 shadow-xl text-white flex flex-col md:flex-row md:items-center justify-between gap-5 animate-slide-up">
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 bg-red-500/20 border border-red-500/40 text-red-300 text-xs px-2.5 py-0.5 rounded-full font-semibold">
-              <Sparkles className="w-3.5 h-3.5" />
+              <Sparkles className="w-3.5 h-3.5 text-red-400" />
               <span>Étape 1 : Votre Profil Candidat</span>
             </div>
             <h3 className="text-lg md:text-xl font-bold tracking-tight">
@@ -129,7 +144,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {onOpenUploadCV && (
             <button
               onClick={onOpenUploadCV}
-              className="bg-red-600 hover:bg-red-500 text-white font-semibold text-xs px-5 py-3 rounded-xl shadow-lg flex items-center gap-2 transition-all cursor-pointer shrink-0 self-start md:self-auto"
+              className="bg-red-600 hover:bg-red-500 active:scale-95 text-white font-semibold text-xs px-5 py-3 rounded-xl shadow-lg flex items-center gap-2 transition-all cursor-pointer shrink-0 self-start md:self-auto hover:shadow-red-900/40 hover:shadow-xl"
             >
               <Upload className="w-4 h-4" />
               <span>Importer mon CV (PDF / Word)</span>
@@ -139,11 +154,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Top Banner: Presentation */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-6 border border-slate-700/80 shadow-md text-white">
+      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-6 border border-slate-700/80 shadow-md text-white transition-all hover:shadow-xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 bg-red-600/30 border border-red-500/40 text-red-300 text-xs px-2.5 py-0.5 rounded-full font-semibold mb-1">
-              <span>🇨🇭</span>
+              <span className="animate-float inline-block">🇨🇭</span>
               <span>Job Matcher</span>
             </div>
             <h2 className="text-xl md:text-2xl font-bold tracking-tight">
@@ -172,7 +187,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {onOpenWelcome && (
               <button
                 onClick={onOpenWelcome}
-                className="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs px-3 py-2.5 rounded-xl border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
+                className="bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 text-xs px-3 py-2.5 rounded-xl border border-slate-700 transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
                 title="Consulter le guide de bienvenue et explications"
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" />
@@ -182,17 +197,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {onOpenVideoGuide && (
               <button
                 onClick={onOpenVideoGuide}
-                className="bg-red-950/60 hover:bg-red-900/80 text-red-200 border border-red-700/60 text-xs font-semibold px-3.5 py-2.5 rounded-xl shadow flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="bg-red-950/60 hover:bg-red-900/80 active:scale-95 text-red-200 border border-red-700/60 text-xs font-semibold px-3.5 py-2.5 rounded-xl shadow flex items-center gap-1.5 transition-all cursor-pointer"
                 title="Regarder la vidéo démo explicative du fonctionnement"
               >
                 <Play className="w-3.5 h-3.5 fill-red-400 text-red-400" />
-                <span>Vidéo Démo (2 min)</span>
+                <span>Vidéo Démo</span>
+              </button>
+            )}
+            {onOpenPrdPresentation && (
+              <button
+                onClick={onOpenPrdPresentation}
+                className="bg-gradient-to-r from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600 active:scale-95 text-white font-semibold text-xs px-3.5 py-2.5 rounded-xl shadow-md flex items-center gap-1.5 transition-all cursor-pointer shadow-red-950/30"
+                title="Consulter le PRD Exécutif en Vidéo synchronisée et télécharger le PowerPoint officiel (.pptx)"
+              >
+                <Presentation className="w-3.5 h-3.5" />
+                <span>PRD Vidéo & PowerPoint</span>
               </button>
             )}
             {onNavigateRadar && (
               <button
                 onClick={onNavigateRadar}
-                className="bg-red-600 hover:bg-red-500 text-white font-semibold text-xs px-4 py-2.5 rounded-xl shadow-md flex items-center gap-2 transition-all cursor-pointer"
+                className="bg-red-600 hover:bg-red-500 active:scale-95 text-white font-semibold text-xs px-4 py-2.5 rounded-xl shadow-md flex items-center gap-2 transition-all cursor-pointer hover:shadow-red-900/30"
                 title="Détecter automatiquement des offres d'entreprises directes en Romandie"
               >
                 <Radar className="w-4 h-4 text-white" />
@@ -201,14 +226,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
             <button
               onClick={onOpenNewOffer}
-              className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs px-3.5 py-2.5 rounded-xl border border-slate-700 shadow-sm flex items-center gap-1.5 transition-all cursor-pointer"
+              className="bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 font-semibold text-xs px-3.5 py-2.5 rounded-xl border border-slate-700 shadow-sm flex items-center gap-1.5 transition-all cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
               <span>Coller une offre</span>
             </button>
             <button
               onClick={onResetDemoData}
-              className="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs px-3 py-2.5 rounded-xl border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 text-xs px-3 py-2.5 rounded-xl border border-slate-700 transition-all flex items-center gap-1.5 cursor-pointer"
               title="Recharger les exemples de référence (EPFL, Vaudoise, Nestlé, Swissquote...)"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -218,21 +243,130 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
-      {/* 7-Day Free Trial Notice Bar */}
+      {/* Suite d'Outils IA Spécialisés Romandie */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {onOpenChatbot && (
+          <div
+            onClick={onOpenChatbot}
+            className="p-4 rounded-2xl bg-gradient-to-br from-indigo-950/60 to-slate-900 border border-indigo-700/60 hover:border-indigo-500 transition-all cursor-pointer shadow-md group hover:shadow-indigo-950/40"
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="w-8 h-8 rounded-xl bg-indigo-600/20 border border-indigo-500/40 flex items-center justify-center text-indigo-400 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+                <Bot className="w-4 h-4" />
+              </div>
+              <span className="text-[10px] font-mono bg-indigo-900/60 text-indigo-300 px-2 py-0.5 rounded-full border border-indigo-700/60">
+                Multi-Turn & Audio
+              </span>
+            </div>
+            <h4 className="text-sm font-bold text-white group-hover:text-indigo-300 transition-colors">
+              Coach Carrière IA
+            </h4>
+            <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+              Argon, Flash 3.8 & transcription micro Gemini 3.5 pour simuler vos entretiens et posture Option C.
+            </p>
+          </div>
+        )}
+
+        {onOpenMediaStudio && (
+          <div
+            onClick={onOpenMediaStudio}
+            className="p-4 rounded-2xl bg-gradient-to-br from-amber-950/60 to-slate-900 border border-amber-700/60 hover:border-amber-500 transition-all cursor-pointer shadow-md group hover:shadow-amber-950/40"
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="w-8 h-8 rounded-xl bg-amber-600/20 border border-amber-500/40 flex items-center justify-center text-amber-400 group-hover:bg-amber-600 group-hover:text-white transition-colors">
+                <Film className="w-4 h-4" />
+              </div>
+              <span className="text-[10px] font-mono bg-amber-900/60 text-amber-300 px-2 py-0.5 rounded-full border border-amber-700/60">
+                Nano Banana & Veo 3
+              </span>
+            </div>
+            <h4 className="text-sm font-bold text-white group-hover:text-amber-300 transition-colors">
+              Studio Média IA
+            </h4>
+            <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+              Génération de portraits professionnels studio et animation vidéo de présentation avec Veo 3.1.
+            </p>
+          </div>
+        )}
+
+        {onOpenMarketIntel && (
+          <div
+            onClick={onOpenMarketIntel}
+            className="p-4 rounded-2xl bg-gradient-to-br from-blue-950/60 to-slate-900 border border-blue-700/60 hover:border-blue-500 transition-all cursor-pointer shadow-md group hover:shadow-blue-950/40"
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400 group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                <Globe className="w-4 h-4" />
+              </div>
+              <span className="text-[10px] font-mono bg-blue-900/60 text-blue-300 px-2 py-0.5 rounded-full border border-blue-700/60">
+                Search & Maps
+              </span>
+            </div>
+            <h4 className="text-sm font-bold text-white group-hover:text-blue-300 transition-colors">
+              Veille & Carto Vaud
+            </h4>
+            <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+              Recherche web en temps réel et géolocalisation des entreprises directes à 20-30 km de Lausanne.
+            </p>
+          </div>
+        )}
+
+        {onOpenBioScience && (
+          <div
+            onClick={onOpenBioScience}
+            className="p-4 rounded-2xl bg-gradient-to-br from-emerald-950/60 to-slate-900 border border-emerald-700/60 hover:border-emerald-500 transition-all cursor-pointer shadow-md group hover:shadow-emerald-950/40"
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="w-8 h-8 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+                <Dna className="w-4 h-4" />
+              </div>
+              <span className="text-[10px] font-mono bg-emerald-900/60 text-emerald-300 px-2 py-0.5 rounded-full border border-emerald-700/60">
+                Science Skills
+              </span>
+            </div>
+            <h4 className="text-sm font-bold text-white group-hover:text-emerald-300 transition-colors">
+              BioScience Hub
+            </h4>
+            <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">
+              Cibles AlphaFold DB, UniProt & littérature PubMed pour l'écosystème Biotech/MedTech vaudois.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Swiss Subscription & 7-Day Free Trial Notice Bar */}
       {currentUser && (
-        <div className="bg-gradient-to-r from-red-950/40 via-slate-900 to-slate-900 border border-red-800/40 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 shadow-sm">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>
-              🎁 <strong>Essai gratuit actif (7 jours offerts) :</strong> Accès illimité à l'analyseur d'offres, aux dossiers suisses et au rapport matinal.
-            </span>
+        <div className="bg-gradient-to-r from-red-950/50 via-slate-900 to-amber-950/30 border border-red-700/50 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-300 shadow-md transition-all hover:border-red-600/70">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-red-600/20 border border-red-500/40 flex items-center justify-center shrink-0">
+              <span className="text-base">🇨🇭</span>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span className="font-bold text-white text-xs">
+                  {currentUser.subscriptionPlan === 'pro_lausanne'
+                    ? 'Abonnement Pro Actif (CHF 69.- / mois)'
+                    : currentUser.subscriptionPlan === 'standard_lausanne'
+                    ? 'Abonnement Standard Actif (CHF 39.- / mois)'
+                    : 'Période d\'Essai Gratuit Active (7 jours offerts)'}
+                </span>
+                <span className="text-[10px] bg-red-500/20 text-red-300 border border-red-500/30 px-2 py-0.2 rounded-full font-mono">
+                  Déductible impôts Vaud
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Accès complet aux algorithmes de matching suisse, dossiers 3 volets certifiés, simulateur d'entretiens et justificatifs ORP.
+              </p>
+            </div>
           </div>
           {onOpenTrialModal && (
             <button
               onClick={onOpenTrialModal}
-              className="text-[11px] font-bold text-red-300 hover:text-white underline cursor-pointer"
+              className="bg-red-600/90 hover:bg-red-600 active:scale-95 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md flex items-center gap-1.5 transition-all cursor-pointer shrink-0 self-start sm:self-auto"
             >
-              Détails de mon essai gratuit →
+              <span>{currentUser.subscriptionPlan === 'free_trial' ? 'Choisir un abonnement CHF' : 'Gérer mon abonnement'}</span>
+              <span>→</span>
             </button>
           )}
         </div>
@@ -242,15 +376,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
         <div
           onClick={() => setSelectedFilter(selectedFilter === 'ready' ? 'all' : 'ready')}
-          className={`cursor-pointer p-4 rounded-xl border transition-all ${
+          className={`cursor-pointer p-4 rounded-xl border transition-all duration-200 hover:-translate-y-1 hover:shadow-lg active:scale-98 group ${
             selectedFilter === 'ready'
-              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 ring-2 ring-emerald-500/30'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-emerald-300'
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 ring-2 ring-emerald-500/30 shadow-md'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-800'
           }`}
         >
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">100% Matchs</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">100% Matchs</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
           </div>
           <div className="text-2xl font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400">{countReady}</div>
           <p className="text-[11px] text-slate-500 mt-1">Prêts à l'envoi immédiat</p>
@@ -258,15 +392,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <div
           onClick={() => setSelectedFilter(selectedFilter === 'optionB' ? 'all' : 'optionB')}
-          className={`cursor-pointer p-4 rounded-xl border transition-all ${
+          className={`cursor-pointer p-4 rounded-xl border transition-all duration-200 hover:-translate-y-1 hover:shadow-lg active:scale-98 group ${
             selectedFilter === 'optionB'
-              ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-500 ring-2 ring-amber-500/30'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-amber-300'
+              ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-500 ring-2 ring-amber-500/30 shadow-md'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-800'
           }`}
         >
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Option B</span>
-            <Clock className="w-4 h-4 text-amber-500" />
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">Option B</span>
+            <Clock className="w-4 h-4 text-amber-500 group-hover:scale-110 transition-transform" />
           </div>
           <div className="text-2xl font-black font-mono tabular-nums text-amber-700 dark:text-amber-400">{countOptionB}</div>
           <p className="text-[11px] text-slate-500 mt-1">Arbitrage en attente (&gt;85%)</p>
@@ -274,15 +408,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <div
           onClick={() => setSelectedFilter(selectedFilter === 'applied' ? 'all' : 'applied')}
-          className={`cursor-pointer p-4 rounded-xl border transition-all ${
+          className={`cursor-pointer p-4 rounded-xl border transition-all duration-200 hover:-translate-y-1 hover:shadow-lg active:scale-98 group ${
             selectedFilter === 'applied'
-              ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-500 ring-2 ring-blue-500/30'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-300'
+              ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-500 ring-2 ring-blue-500/30 shadow-md'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-800'
           }`}
         >
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Postulés</span>
-            <Send className="w-4 h-4 text-blue-500" />
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">Postulés</span>
+            <Send className="w-4 h-4 text-blue-500 group-hover:scale-110 transition-transform" />
           </div>
           <div className="text-2xl font-black font-mono tabular-nums text-blue-700 dark:text-blue-400">{countApplied}</div>
           <p className="text-[11px] text-slate-500 mt-1">Dossiers transmis</p>
@@ -290,15 +424,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <div
           onClick={() => setSelectedFilter(selectedFilter === 'rejected' ? 'all' : 'rejected')}
-          className={`cursor-pointer p-4 rounded-xl border transition-all ${
+          className={`cursor-pointer p-4 rounded-xl border transition-all duration-200 hover:-translate-y-1 hover:shadow-lg active:scale-98 group ${
             selectedFilter === 'rejected'
-              ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-500 ring-2 ring-rose-500/30'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-rose-300'
+              ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-500 ring-2 ring-rose-500/30 shadow-md'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-800'
           }`}
         >
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Éliminés</span>
-            <ShieldAlert className="w-4 h-4 text-rose-500" />
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 group-hover:text-rose-600 dark:group-hover:text-rose-400 transition-colors">Éliminés</span>
+            <ShieldAlert className="w-4 h-4 text-rose-500 group-hover:scale-110 transition-transform" />
           </div>
           <div className="text-2xl font-black font-mono tabular-nums text-rose-700 dark:text-rose-400">{countRejected}</div>
           <p className="text-[11px] text-slate-500 mt-1">Cabinets, hors-zone, juridique</p>

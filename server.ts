@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import fs from 'fs';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Type, GenerateVideosOperation } from '@google/genai';
 import mammoth from 'mammoth';
 import { UserProfile, JobOffer, OptionBQuestion } from './src/types';
 
@@ -19,13 +19,13 @@ const PORT = Number(process.env.PORT) || 3000;
 // Security Hardening: Disable technology fingerprinting
 app.disable('x-powered-by');
 
-// Security Hardening: Strict HTTP Security Headers
+// Security Hardening: Strict HTTP Security Headers with mic and geo access enabled
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
   next();
 });
 
@@ -78,7 +78,7 @@ const aiOperationsLimiter = createRateLimiter(30, 60 * 1000, 'Protection anti-ab
 
 // Apply rate limiter and body size protection
 app.use('/api', globalApiLimiter);
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '30mb' }));
 
 // Initialize Gemini Client
 const geminiApiKey = process.env.GEMINI_API_KEY;
@@ -2282,6 +2282,551 @@ app.post('/api/verify-job-url', async (req: Request, res: Response) => {
     }
   } catch (error: any) {
     return res.status(500).json({ error: 'Erreur lors de la vérification de l’URL.' });
+  }
+});
+
+// ============================================================================
+// NEW FEATURES: GEMINI MULTI-TURN CHATBOT WITH ROLE SELECTION & MODEL CHOICE
+// ============================================================================
+app.post('/api/chat', aiOperationsLimiter, async (req: Request, res: Response) => {
+  try {
+    const { messages, role = 'strategist', model = 'gemini-3.8-flash' } = req.body;
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({ error: 'Historique de conversation requis.' });
+    }
+
+    // Role-specific Swiss Career coaching system instructions
+    const roleInstructions: Record<string, string> = {
+      strategist: `Tu es un Conseiller en Stratégie de Carrière Suisse, expert des spécificités du marché romand (Canton de Vaud, bassin lémanique).
+Tu maîtrises la conformité LACI, le fonctionnement des ORP vaudois, la négociation salariale helvétique (Option C : "Salaire à discuter"), et les critères d'embauche des entreprises directes (EPFL, Nestlé, BCV, Vaudoise Assurances, Logitech, Swissquote).
+Réponds avec rigueur, bienveillance, clarté et professionnalisme.`,
+      tech_recruiter: `Tu es un Lead Recruteur Technique & Ingénierie basé à Lausanne/Ecublens (proche EPFL & Biopôle).
+Tu évalues les compétences techniques, méthodologies agiles, architectures Cloud, IA, bio-ingénierie et data.
+Tu donnes des conseils pointus sur la mise en valeur des diplômes, projets concrets et soft skills recherchés par les leaders tech romands.`,
+      hr_director: `Tu es une Directrice des Ressources Humaines d'une grande entreprise suisse romande.
+Tu es la gardienne de la culture du consensus helvétique, de la discrétion professionnelle, de la structure de réponse STAR en entretien, et de la loyauté contractuelle.
+Tu aides le candidat à soigner sa posture et ses arguments pour convaincre les comités de direction.`
+    };
+
+    const systemInstruction = roleInstructions[role] || roleInstructions.strategist;
+
+    // Allowed model aliases
+    const validModel = ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'].includes(model)
+      ? model
+      : 'gemini-3.8-flash';
+
+    if (!ai) {
+      return res.json({
+        reply: "Mode hors-ligne : Configurez la clé GEMINI_API_KEY pour activer les réponses en direct du modèle IA.",
+        role,
+        model: validModel
+      });
+    }
+
+    // Convert messages to Gemini format: array of contents with role: 'user' | 'model'
+    const contents = messages.map((m: any) => ({
+      role: m.role === 'user' ? 'user' : 'model',
+      parts: [{ text: String(m.text || '') }]
+    }));
+
+    const response = await ai.models.generateContent({
+      model: validModel,
+      contents,
+      config: {
+        systemInstruction
+      }
+    });
+
+    const reply = response.text || "Je n'ai pas pu générer de réponse pour le moment.";
+    return res.json({ reply, role, model: validModel });
+  } catch (error: any) {
+    console.error('Chat error:', error);
+    return res.status(500).json({
+      error: 'Erreur lors de la génération de la réponse du chatbot.',
+      details: error.message
+    });
+  }
+});
+
+// ============================================================================
+// NEW FEATURES: GOOGLE SEARCH GROUNDING (REAL-TIME SWISS MARKET INTELLIGENCE)
+// ============================================================================
+app.post('/api/search-grounding', aiOperationsLimiter, async (req: Request, res: Response) => {
+  try {
+    const { query } = req.body;
+    if (!query || typeof query !== 'string') {
+      return res.status(400).json({ error: 'Requête de recherche requise.' });
+    }
+
+    if (!ai) {
+      return res.json({
+        text: `Mode de démonstration : Informations simulées pour « ${query} ». Activez GEMINI_API_KEY pour interroger Google Search en temps réel.`,
+        webSources: [
+          { uri: 'https://www.vd.ch/themes/economie/emploi', title: 'Portail Emploi Canton de Vaud' },
+          { uri: 'https://www.jobup.ch', title: 'Jobup.ch Romandie' }
+        ]
+      });
+    }
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: `Tu es un analyste du marché du travail suisse en Romandie (Canton de Vaud, Lausanne, Genève).
+Recherche les informations les plus fraîches et vérifiées sur le sujet suivant et fournis une synthèse professionnelle avec chiffres et perspectives concrètes :
+"${query}"`,
+      config: {
+        tools: [{ googleSearch: {} }]
+      }
+    });
+
+    const text = response.text || '';
+    const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const webSources: Array<{ uri: string; title: string }> = [];
+
+    for (const chunk of chunks) {
+      if ((chunk as any).web) {
+        webSources.push({
+          uri: (chunk as any).web.uri,
+          title: (chunk as any).web.title || (chunk as any).web.uri
+        });
+      }
+    }
+
+    return res.json({ text, webSources });
+  } catch (error: any) {
+    console.error('Search grounding error:', error);
+    return res.status(500).json({ error: 'Erreur lors de la recherche Google Search.', details: error.message });
+  }
+});
+
+// ============================================================================
+// NEW FEATURES: GOOGLE MAPS GROUNDING (CANTON DE VAUD 20-30KM GEO-LOCATION)
+// ============================================================================
+app.post('/api/maps-grounding', aiOperationsLimiter, async (req: Request, res: Response) => {
+  try {
+    const { query, latitude = 46.5197, longitude = 6.6323 } = req.body; // Default to Lausanne Gare
+
+    if (!query || typeof query !== 'string') {
+      return res.status(400).json({ error: 'Requête géographique requise.' });
+    }
+
+    if (!ai) {
+      return res.json({
+        text: `Informations de localisation simulées pour « ${query} » autour de Lausanne.`,
+        mapSources: [
+          { uri: 'https://maps.google.com/?q=Lausanne', title: 'Lausanne & Environs (Canton de Vaud)' }
+        ]
+      });
+    }
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash',
+      contents: `L'utilisateur recherche des entreprises, pôles technologiques, parcs d'innovation ou gares dans le canton de Vaud (rayon 20-30 km autour de Lausanne).
+Localise précisément les lieux suivants et décris leur situation, accessibilité en transports publics CFF/tl et proximité :
+"${query}"`,
+      config: {
+        tools: [{ googleMaps: {} }],
+        toolConfig: {
+          retrievalConfig: {
+            latLng: {
+              latitude: Number(latitude) || 46.5197,
+              longitude: Number(longitude) || 6.6323
+            }
+          }
+        }
+      }
+    });
+
+    const text = response.text || '';
+    const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const mapSources: Array<{ uri: string; title: string }> = [];
+
+    for (const chunk of chunks) {
+      if ((chunk as any).maps) {
+        mapSources.push({
+          uri: (chunk as any).maps.uri,
+          title: (chunk as any).maps.title || 'Voir sur Google Maps'
+        });
+      }
+    }
+
+    return res.json({ text, mapSources });
+  } catch (error: any) {
+    console.error('Maps grounding error:', error);
+    return res.status(500).json({ error: 'Erreur lors de la recherche Google Maps.', details: error.message });
+  }
+});
+
+// ============================================================================
+// NEW FEATURES: AUDIO TRANSCRIPTION USING GEMINI-3.5-TRANSCRIBE
+// ============================================================================
+app.post('/api/transcribe-audio', express.json({ limit: '30mb' }), aiOperationsLimiter, async (req: Request, res: Response) => {
+  try {
+    const { audioBase64, mimeType = 'audio/webm' } = req.body;
+
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      return res.status(400).json({ error: 'Fichier audio (base64) requis pour la transcription.' });
+    }
+
+    if (!ai) {
+      return res.json({
+        transcription: "Transcription simulée : 'Je possède 8 années d'expérience en gestion de projets IT et souhaite rejoindre une entreprise direct dans le canton de Vaud.'"
+      });
+    }
+
+    const cleanBase64 = audioBase64.includes('base64,')
+      ? audioBase64.split('base64,')[1]
+      : audioBase64;
+
+    const audioPart = {
+      inlineData: {
+        mimeType,
+        data: cleanBase64
+      }
+    };
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: {
+        parts: [
+          audioPart,
+          {
+            text: 'Transcris fidèlement et intégralement cet enregistrement audio en français, avec la ponctuation correcte et les termes professionnels appropriés.'
+          }
+        ]
+      }
+    });
+
+    const transcription = response.text || '';
+    return res.json({ transcription });
+  } catch (error: any) {
+    console.error('Audio transcription error:', error);
+    return res.status(500).json({
+      error: 'Erreur lors de la transcription audio avec gemini-3.5-transcribe.',
+      details: error.message
+    });
+  }
+});
+
+// ============================================================================
+// NEW FEATURES: CREATE & EDIT IMAGES WITH GEMINI-NANO-BANANA-2.1
+// ============================================================================
+app.post('/api/generate-image', express.json({ limit: '30mb' }), aiOperationsLimiter, async (req: Request, res: Response) => {
+  try {
+    const { prompt, base64Image, mimeType = 'image/png', aspectRatio = '1:1', imageSize = '1K' } = req.body;
+
+    if (!prompt || typeof prompt !== 'string') {
+      return res.status(400).json({ error: 'Prompt requis pour la génération d’image.' });
+    }
+
+    if (!ai) {
+      // Return high quality SVG placeholder
+      const placeholderSvg = Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
+          <defs>
+            <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#0f172a"/>
+              <stop offset="100%" stop-color="#991b1b"/>
+            </linearGradient>
+          </defs>
+          <rect width="600" height="600" fill="url(#bg)"/>
+          <circle cx="300" cy="240" r="110" fill="#334155" stroke="#ef4444" stroke-width="6"/>
+          <path d="M160 480 Q300 370 440 480" fill="#1e293b" stroke="#ef4444" stroke-width="4"/>
+          <text x="300" y="530" fill="#f8fafc" font-size="22" font-weight="bold" text-anchor="middle" font-family="sans-serif">Portrait Professionnel Suisse</text>
+          <text x="300" y="560" fill="#cbd5e1" font-size="14" text-anchor="middle" font-family="sans-serif">${prompt.substring(0, 50)}</text>
+        </svg>`
+      ).toString('base64');
+      return res.json({ imageUrl: `data:image/svg+xml;base64,${placeholderSvg}` });
+    }
+
+    let contentsParts: any[] = [];
+    if (base64Image) {
+      const cleanBase64 = base64Image.includes('base64,') ? base64Image.split('base64,')[1] : base64Image;
+      contentsParts.push({
+        inlineData: {
+          data: cleanBase64,
+          mimeType
+        }
+      });
+      contentsParts.push({
+        text: `Modifie et améliore cette photo pour en faire un portrait professionnel corporate pour un CV suisse de haut niveau. Consignes : ${prompt}`
+      });
+    } else {
+      contentsParts.push({
+        text: `Portrait professionnel de haute qualité pour un profil de cadre ou spécialiste en Suisse (style soigné, éclairage studio, élégant) : ${prompt}`
+      });
+    }
+
+    let response: any;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-nano-banana-2.1',
+        contents: { parts: contentsParts },
+        config: {
+          imageConfig: {
+            aspectRatio: aspectRatio as any,
+            imageSize: imageSize as any
+          }
+        }
+      });
+    } catch (_nanoErr) {
+      // Graceful fallback to gemini-3.1-flash-lite-image if nano banana is unavailable or rate limited
+      response = await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite-image',
+        contents: { parts: contentsParts },
+        config: {
+          imageConfig: {
+            aspectRatio: aspectRatio as any
+          }
+        }
+      });
+    }
+
+    let imageUrl = '';
+    const parts = response.candidates?.[0]?.content?.parts || [];
+    for (const part of parts) {
+      if (part.inlineData) {
+        imageUrl = `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
+        break;
+      }
+    }
+
+    if (!imageUrl) {
+      return res.status(500).json({ error: "Aucune image générée par le modèle.", text: response.text });
+    }
+
+    return res.json({ imageUrl });
+  } catch (error: any) {
+    console.error('Image generation error:', error);
+    return res.status(500).json({ error: 'Erreur lors de la création/édition d’image.', details: error.message });
+  }
+});
+
+// ============================================================================
+// NEW FEATURES: VEO VIDEO GENERATION (VEO-3.1-FAST-GENERATE-PREVIEW)
+// ============================================================================
+app.post('/api/generate-video', express.json({ limit: '30mb' }), aiOperationsLimiter, async (req: Request, res: Response) => {
+  try {
+    const { prompt, base64Image, mimeType = 'image/png', aspectRatio = '16:9', resolution = '720p' } = req.body;
+
+    if (!prompt && !base64Image) {
+      return res.status(400).json({ error: 'Un prompt texte ou une image de départ est requis.' });
+    }
+
+    if (!ai) {
+      return res.json({
+        operationName: `mock-operation-${Date.now()}`,
+        mockDone: true,
+        mockVideoUrl: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4'
+      });
+    }
+
+    let payload: any = {
+      model: 'veo-3.1-fast-generate-preview',
+      prompt: prompt || 'Une présentation vidéo professionnelle fluide et cinématique.',
+      config: {
+        numberOfVideos: 1,
+        resolution: resolution as any,
+        aspectRatio: (aspectRatio === '9:16' ? '9:16' : '16:9') as any
+      }
+    };
+
+    if (base64Image) {
+      const cleanBase64 = base64Image.includes('base64,') ? base64Image.split('base64,')[1] : base64Image;
+      payload.image = {
+        imageBytes: cleanBase64,
+        mimeType
+      };
+    }
+
+    let operation: any;
+    try {
+      operation = await (ai.models as any).generateVideos(payload);
+    } catch (_fastErr) {
+      // Fallback to veo-3.1-lite-generate-preview
+      payload.model = 'veo-3.1-lite-generate-preview';
+      operation = await (ai.models as any).generateVideos(payload);
+    }
+
+    return res.json({ operationName: operation.name });
+  } catch (error: any) {
+    console.error('Video generation start error:', error);
+    return res.status(500).json({ error: 'Erreur lors du lancement de la vidéo Veo.', details: error.message });
+  }
+});
+
+app.post('/api/video-status', async (req: Request, res: Response) => {
+  try {
+    const { operationName } = req.body;
+    if (!operationName) {
+      return res.status(400).json({ error: 'Nom de l’opération requis.' });
+    }
+
+    if (operationName.startsWith('mock-operation')) {
+      return res.json({ done: true });
+    }
+
+    if (!ai) {
+      return res.json({ done: true });
+    }
+
+    const op = new GenerateVideosOperation();
+    op.name = operationName;
+    const updated = await (ai.operations as any).getVideosOperation({ operation: op });
+    return res.json({ done: !!updated.done, error: updated.error });
+  } catch (error: any) {
+    console.error('Video status check error:', error);
+    return res.status(500).json({ error: 'Erreur lors de la vérification du statut vidéo.' });
+  }
+});
+
+app.post('/api/video-download', async (req: Request, res: Response) => {
+  try {
+    const { operationName } = req.body;
+    if (!operationName) {
+      return res.status(400).json({ error: 'Nom de l’opération requis.' });
+    }
+
+    if (operationName.startsWith('mock-operation') || !ai) {
+      return res.redirect('https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4');
+    }
+
+    const op = new GenerateVideosOperation();
+    op.name = operationName;
+    const updated = await (ai.operations as any).getVideosOperation({ operation: op });
+    const uri = updated.response?.generatedVideos?.[0]?.video?.uri;
+
+    if (!uri) {
+      return res.status(404).json({ error: 'Vidéo introuvable ou non terminée.' });
+    }
+
+    const videoRes = await fetch(uri, {
+      headers: { 'x-goog-api-key': geminiApiKey || '' }
+    });
+
+    res.setHeader('Content-Type', 'video/mp4');
+    if (videoRes.body) {
+      videoRes.body.pipeTo(
+        new WritableStream({
+          write(chunk) {
+            res.write(chunk);
+          },
+          close() {
+            res.end();
+          }
+        })
+      );
+    } else {
+      res.status(500).send('Erreur lors du streaming de la vidéo.');
+    }
+  } catch (error: any) {
+    console.error('Video download error:', error);
+    return res.status(500).json({ error: 'Erreur lors du téléchargement de la vidéo.' });
+  }
+});
+
+// ============================================================================
+// NEW FEATURES: SCIENCE SKILLS (HEALTH VALLEY / LIFE SCIENCES TARGETS & PAPERS)
+// ============================================================================
+app.get('/api/science/targets', async (req: Request, res: Response) => {
+  try {
+    const query = String(req.query.q || 'TP53').trim();
+
+    // 1. Fetch UniProt descriptor
+    const uniprotUrl = `https://rest.uniprot.org/uniprotkb/search?query=${encodeURIComponent(query)}&size=3&format=json`;
+    const uniprotRes = await fetch(uniprotUrl);
+    let results: any[] = [];
+
+    if (uniprotRes.ok) {
+      const data = await uniprotRes.json();
+      results = (data.results || []).map((entry: any) => ({
+        accession: entry.primaryAccession,
+        gene: entry.genes?.[0]?.geneName?.value || query,
+        organism: entry.organism?.scientificName || 'Homo sapiens',
+        proteinName: entry.proteinDescription?.recommendedName?.fullName?.value || entry.proteinDescription?.submissionNames?.[0]?.fullName?.value || 'Protéine',
+        sequenceLength: entry.sequence?.length || 0
+      }));
+    }
+
+    // 2. Fetch AlphaFold DB prediction for the primary accession
+    const primary = results[0]?.accession || (query.toUpperCase().startsWith('P') ? query.toUpperCase() : 'P04637');
+    let alphafoldData: any = null;
+    try {
+      const afRes = await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${primary}`);
+      if (afRes.ok) {
+        const afJson = await afRes.json();
+        if (Array.isArray(afJson) && afJson[0]) {
+          alphafoldData = {
+            entryId: afJson[0].entryId,
+            gene: afJson[0].gene,
+            cifUrl: afJson[0].cifUrl,
+            pdbUrl: afJson[0].pdbUrl,
+            paeImageUrl: afJson[0].paeImageUrl,
+            uniprotDescription: afJson[0].uniprotDescription
+          };
+        }
+      }
+    } catch (e) {
+      console.warn('AlphaFold fetch note:', e);
+    }
+
+    return res.json({
+      query,
+      results,
+      alphaFold: alphafoldData,
+      swissHub: 'Biopôle Lausanne & Health Valley Romandie'
+    });
+  } catch (error: any) {
+    console.error('Science targets error:', error);
+    return res.status(500).json({ error: 'Erreur lors de la récupération des données scientifiques UniProt/AlphaFold.' });
+  }
+});
+
+app.get('/api/science/literature', async (req: Request, res: Response) => {
+  try {
+    const term = String(req.query.term || 'immunotherapy clinical trial').trim();
+
+    // Step 1: ESearch (Search for PMIDs)
+    const esearchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(term)}&sort=pub_date&retmode=json&retmax=5&tool=AIStudioBuild&email=jobmatcher@lausanne.ch`;
+    const searchRes = await fetch(esearchUrl);
+    let articles: any[] = [];
+
+    if (searchRes.ok) {
+      const searchData = await searchRes.json();
+      const idList = searchData.esearchresult?.idlist || [];
+
+      if (idList.length > 0) {
+        // Step 2: ESummary (Fetch Article Metadata)
+        const esummaryUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${idList.join(',')}&retmode=json&tool=AIStudioBuild&email=jobmatcher@lausanne.ch`;
+        const summaryRes = await fetch(esummaryUrl);
+        if (summaryRes.ok) {
+          const sumData = await summaryRes.json();
+          const result = sumData.result || {};
+          articles = idList.map((id: string) => {
+            const art = result[id] || {};
+            return {
+              pmid: id,
+              title: art.title || 'Publication scientifique',
+              source: art.source || 'Revue biomédicale',
+              pubdate: art.pubdate || '',
+              authors: (art.authors || []).slice(0, 3).map((a: any) => a.name).join(', '),
+              doi: (art.articleids || []).find((ai: any) => ai.idtype === 'doi')?.value || '',
+              url: `https://pubmed.ncbi.nlm.nih.gov/${id}/`
+            };
+          });
+        }
+      }
+    }
+
+    return res.json({
+      term,
+      count: articles.length,
+      articles,
+      source: 'PubMed / NCBI E-Utilities'
+    });
+  } catch (error: any) {
+    console.error('Science literature error:', error);
+    return res.status(500).json({ error: 'Erreur lors de la recherche PubMed.' });
   }
 });
 

@@ -10,7 +10,8 @@ import {
   HardDrive,
   Info,
   FolderCheck,
-  ExternalLink
+  ExternalLink,
+  Presentation
 } from 'lucide-react';
 
 interface ExportProjectModalProps {
@@ -192,6 +193,17 @@ export const ExportProjectModal: React.FC<ExportProjectModalProps> = ({
               <li>Lancez l'application avec <code className="bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded font-mono">npm run dev</code></li>
               <li>Ouvrez votre navigateur sur <code className="bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded font-mono">http://localhost:3000</code></li>
             </ol>
+          </div>
+
+          {/* PPTX & PRD quick note */}
+          <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl text-[11px] text-amber-900 dark:text-amber-300 flex items-start gap-2">
+            <Presentation className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <strong>Vous cherchez la Présentation PowerPoint (.pptx) du PRD ?</strong>
+              <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                Elle se télécharge via le bouton <em>« PRD Vidéo & PowerPoint »</em> et se trouve dans votre dossier <code className="text-amber-600 dark:text-amber-400 font-mono font-semibold">C:\Users\fabri\Downloads\Job_Matcher_Suisse_PRD_Presentation.pptx</code>.
+              </p>
+            </div>
           </div>
         </div>
 
