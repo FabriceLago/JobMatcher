@@ -13,6 +13,8 @@ import {
   TrendingUp,
   Map
 } from 'lucide-react';
+import { secureFetch } from '../utils/apiClient';
+import { sanitizeUrl } from '../utils/security';
 
 interface MarketIntelligenceModalProps {
   isOpen: boolean;
@@ -47,7 +49,7 @@ export const MarketIntelligenceModal: React.FC<MarketIntelligenceModalProps> = (
     setWebSources([]);
 
     try {
-      const res = await fetch('/api/search-grounding', {
+      const res = await secureFetch('/api/search-grounding', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: searchQuery })
@@ -88,7 +90,7 @@ export const MarketIntelligenceModal: React.FC<MarketIntelligenceModalProps> = (
         }
       }
 
-      const res = await fetch('/api/maps-grounding', {
+      const res = await secureFetch('/api/maps-grounding', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -234,7 +236,7 @@ export const MarketIntelligenceModal: React.FC<MarketIntelligenceModalProps> = (
                         {webSources.map((source, idx) => (
                           <a
                             key={idx}
-                            href={source.uri}
+                            href={sanitizeUrl(source.uri)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center justify-between p-3 rounded-xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 text-xs text-blue-400 transition-colors group"
@@ -322,7 +324,7 @@ export const MarketIntelligenceModal: React.FC<MarketIntelligenceModalProps> = (
                         {mapSources.map((source, idx) => (
                           <a
                             key={idx}
-                            href={source.uri}
+                            href={sanitizeUrl(source.uri)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center justify-between p-3 rounded-xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 text-xs text-emerald-400 transition-colors group"

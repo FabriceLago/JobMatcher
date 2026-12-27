@@ -6,6 +6,9 @@
 // Allow only safe schemes: http, https, mailto
 const SAFE_URL_PATTERN = /^(https?:\/\/|mailto:)/i;
 
+// Allow safe media download/preview sources (raster data URLs, blob URLs, https, or vetted video download route)
+const SAFE_MEDIA_URL_PATTERN = /^(https:\/\/|blob:|data:image\/(png|jpeg|webp);base64,|\/api\/video-download\?operationName=[A-Za-z0-9_.%/-]+$)/i;
+
 /**
  * Sanitizes URLs to prevent javascript: or data: XSS payloads in href attributes.
  */
@@ -36,6 +39,19 @@ export function sanitizeUrl(url: string | undefined | null, fallback: string = '
     return `https://${trimmed}`;
   }
 
+  return fallback;
+}
+
+/**
+ * Sanitizes image/video download URLs (allows only https://, blob:, or safe raster data:image/*).
+ * Blocks data:image/svg+xml and data:text/html to prevent SVG/HTML XSS execution.
+ */
+export function sanitizeMediaUrl(url: string | undefined | null, fallback: string = '#'): string {
+  if (!url || typeof url !== 'string') return fallback;
+  const trimmed = url.trim();
+  if (SAFE_MEDIA_URL_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
   return fallback;
 }
 

@@ -15,6 +15,7 @@ import {
   Award
 } from 'lucide-react';
 import { UserProfile } from '../types';
+import { secureFetch } from '../utils/apiClient';
 
 interface UploadCVModalProps {
   isOpen: boolean;
@@ -51,17 +52,17 @@ export const UploadCVModal: React.FC<UploadCVModalProps> = ({
 
   const validateAndSetFile = (file: File) => {
     setErrorMsg(null);
-    const validExtensions = ['.pdf', '.docx', '.doc', '.txt'];
+    const validExtensions = ['.pdf', '.docx', '.txt'];
     const lowerName = file.name.toLowerCase();
     const isValid = validExtensions.some(ext => lowerName.endsWith(ext));
 
     if (!isValid) {
-      setErrorMsg('Format non supporté. Veuillez sélectionner un fichier PDF (.pdf) ou Word (.docx).');
+      setErrorMsg('Format non autorisé. Seuls les fichiers PDF (.pdf), Word (.docx) ou texte (.txt) sont acceptés.');
       return;
     }
 
-    if (file.size > 20 * 1024 * 1024) {
-      setErrorMsg('Le fichier dépasse la taille maximale autorisée de 20 Mo.');
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('Le fichier dépasse la taille maximale autorisée de 5 Mo.');
       return;
     }
 
@@ -115,7 +116,7 @@ export const UploadCVModal: React.FC<UploadCVModalProps> = ({
 
       setLoadingStep('Analyse IA : structuration du Profil Maître suisse...');
 
-      const res = await fetch('/api/parse-cv', {
+      const res = await secureFetch('/api/parse-cv', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -126,11 +127,11 @@ export const UploadCVModal: React.FC<UploadCVModalProps> = ({
         })
       });
 
+      const data = await res.json();
       if (!res.ok) {
-        throw new Error('Échec de la lecture du fichier par le serveur.');
+        throw new Error(data.error || 'Échec de la vérification ou lecture du fichier par le serveur.');
       }
 
-      const data = await res.json();
       if (data.profile) {
         setExtractedProfile(data.profile);
       } else {
@@ -232,7 +233,7 @@ export const UploadCVModal: React.FC<UploadCVModalProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.docx,.doc,.txt"
+                accept=".pdf,.docx,.txt"
                 className="hidden"
                 onChange={handleFileChange}
               />

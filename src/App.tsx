@@ -13,18 +13,20 @@ import { LoginPage } from './components/LoginPage';
 import { TrialModal } from './components/TrialModal';
 import { ExportProjectModal } from './components/ExportProjectModal';
 import { PrdPresentationModal } from './components/PrdPresentationModal';
+import { SecurityAdminModal } from './components/SecurityAdminModal';
 import { JobRadarView } from './components/JobRadarView';
 import { InterviewCoachView } from './components/InterviewCoachView';
 import { OrpJournalView } from './components/OrpJournalView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { firestoreSyncService } from './services/firestoreSyncService';
 import { logOutFirebase, subscribeToAuthState } from './firebase';
+import { secureFetch, setAuthTokens, clearAuthTokens } from './utils/apiClient';
 import { JobOffer, JobStatus, UserProfile, TailoredDossier } from './types';
 import { UserAccount } from './types/auth';
 import { defaultUserProfile } from './data/defaultProfile';
 import { initialMockJobs } from './data/mockJobs';
 import { useTheme } from './hooks/useTheme';
-import { CheckCircle2, Info, AlertTriangle, X } from 'lucide-react';
+import { CheckCircle2, Info, AlertTriangle, X, ShieldCheck } from 'lucide-react';
 
 interface Toast {
   id: number;
@@ -71,19 +73,16 @@ export default function App() {
     'dashboard' | 'analyzer' | 'radar' | 'optionB' | 'dossier' | 'report' | 'profile' | 'coaching' | 'orp'
   >('dashboard');
 
-  // Authentication & 7-Day Free Trial State
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
-    try {
-      const saved = localStorage.getItem('lausanne_job_matcher_auth_account');
-      if (saved) {
-        return JSON.parse(saved);
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  });
+  // Server-verified authentication state (never trusts client localStorage)
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [adminBootstrap, setAdminBootstrap] = useState<{
+    hasEnvPasscode: boolean;
+    isClaimed: boolean;
+    adminEmail: string;
+  } | null>(null);
   const [isTrialModalOpen, setIsTrialModalOpen] = useState(false);
+  const [isSecurityAdminOpen, setIsSecurityAdminOpen] = useState(false);
 
   const [isAnalyzeModalOpen, setIsAnalyzeModalOpen] = useState(false);
   const [isUploadCVModalOpen, setIsUploadCVModalOpen] = useState(false);
@@ -111,7 +110,7 @@ export default function App() {
     try {
       await firestoreSyncService.saveUserAccount(account);
     } catch (e) {
-      console.warn('Sync account error:', e);
+      console.warn('Sync account notice:', e);
     }
     if (account.fullName && !userProfile.fullName) {
       setUserProfile(prev => ({
@@ -120,71 +119,105 @@ export default function App() {
         email: account.email
       }));
     }
-    showToast(`Bienvenue ${account.fullName || ''} ! Vos 7 jours d'essai gratuit sont activés.`, 'success');
+    showToast(`Bienvenue ${account.fullName || ''} ! Session sécurisée active.`, 'success');
   };
 
   const handleLogout = async () => {
+    try {
+      await secureFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore network error on logout
+    }
     try {
       await logOutFirebase();
     } catch (e) {
       console.warn('Firebase logout notice:', e);
     }
+    clearAuthTokens();
     localStorage.removeItem('lausanne_job_matcher_auth_account');
     setCurrentUser(null);
-    showToast('Vous êtes déconnecté', 'info');
+    showToast('Vous êtes déconnecté en toute sécurité.', 'info');
   };
 
   const handleExtendTrial = async () => {
     if (!currentUser) return;
-    const currentExpiry = new Date(currentUser.trialExpiresAt).getTime();
-    const newExpiry = new Date(Math.max(Date.now(), currentExpiry) + 7 * 24 * 60 * 60 * 1000);
-    const updatedAccount: UserAccount = {
-      ...currentUser,
-      trialExpiresAt: newExpiry.toISOString(),
-      subscriptionPlan: 'free_trial'
-    };
-    setCurrentUser(updatedAccount);
-    localStorage.setItem('lausanne_job_matcher_auth_account', JSON.stringify(updatedAccount));
     try {
-      await firestoreSyncService.saveUserAccount(updatedAccount);
-    } catch (e) {
-      console.warn('Account sync notice:', e);
+      const res = await secureFetch('/api/auth/extend-trial', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Prolongation déjà utilisée.', 'warning');
+        return;
+      }
+      if (data.user) {
+        setCurrentUser(data.user);
+      }
+      showToast('Votre essai gratuit a été prolongé de 3 jours supplémentaires !', 'success');
+    } catch {
+      showToast('Erreur réseau lors de la prolongation.', 'warning');
     }
-    showToast('Votre essai gratuit a été prolongé de 7 jours supplémentaires !', 'success');
   };
 
-  // Firebase Auth State Listener (Automatic Session Persistence & Multi-Tenant Restore)
+  // Restore session strictly from HttpOnly server cookie + Firebase verified ID token
   useEffect(() => {
+    let active = true;
+    // Purge legacy insecure client-only auth cache if present
+    try {
+      localStorage.removeItem('lausanne_job_matcher_auth_account');
+    } catch {
+      // ignore
+    }
+
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/me', {
+          method: 'GET',
+          credentials: 'include',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (active) {
+            if (data.csrfToken) setAuthTokens({ csrfToken: data.csrfToken });
+            if (data.adminBootstrap) setAdminBootstrap(data.adminBootstrap);
+            if (data.authenticated && data.user) {
+              setCurrentUser(data.user);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Session check notice:', err);
+      } finally {
+        if (active) setIsCheckingAuth(false);
+      }
+    })();
+
     const unsub = subscribeToAuthState(async (firebaseUser) => {
-      if (firebaseUser) {
+      if (firebaseUser && active) {
         try {
-          const existingAccount = await firestoreSyncService.getUserAccount(firebaseUser.uid);
-          if (existingAccount) {
-            setCurrentUser(existingAccount);
-            localStorage.setItem('lausanne_job_matcher_auth_account', JSON.stringify(existingAccount));
-          } else {
-            const now = new Date();
-            const expiry = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-            const newAccount: UserAccount = {
-              id: firebaseUser.uid,
-              email: firebaseUser.email || '',
-              fullName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Candidat Vaudois',
-              createdAt: now.toISOString(),
-              trialStartedAt: now.toISOString(),
-              trialExpiresAt: expiry.toISOString(),
-              subscriptionPlan: 'free_trial'
-            };
-            await firestoreSyncService.saveUserAccount(newAccount);
-            setCurrentUser(newAccount);
-            localStorage.setItem('lausanne_job_matcher_auth_account', JSON.stringify(newAccount));
+          const idToken = await firebaseUser.getIdToken();
+          const res = await secureFetch('/api/auth/firebase-session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (active && data.user) {
+              setAuthTokens({ csrfToken: data.csrfToken, bearerToken: data.bearerToken });
+              setCurrentUser(data.user);
+              await firestoreSyncService.saveUserAccount(data.user);
+            }
           }
         } catch (authSyncErr) {
-          console.warn('Auth state sync notice:', authSyncErr);
+          console.warn('Firebase session exchange notice:', authSyncErr);
         }
       }
     });
 
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   // Realtime Cloud Firestore Sync for Multi-Tenant Architecture
@@ -482,7 +515,16 @@ export default function App() {
     showToast('Exemples de référence réinitialisés avec succès', 'info');
   };
 
-  // If not authenticated, display full LoginPage with 7-Day Free Trial
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-200 flex flex-col items-center justify-center gap-3">
+        <ShieldCheck className="w-8 h-8 text-emerald-400 animate-pulse" />
+        <p className="text-xs font-medium text-slate-400">Vérification sécurisée de votre session...</p>
+      </div>
+    );
+  }
+
+  // If not authenticated, display full LoginPage with real server authentication
   if (!currentUser) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans selection:bg-red-500 selection:text-white relative transition-colors duration-200">
@@ -531,6 +573,7 @@ export default function App() {
         onOpenTrialModal={() => setIsTrialModalOpen(true)}
         onOpenExportProject={() => setIsExportModalOpen(true)}
         onOpenPrdPresentation={() => setIsPrdModalOpen(true)}
+        onOpenSecurityAdmin={() => setIsSecurityAdminOpen(true)}
         onLogout={handleLogout}
       />
 
@@ -724,11 +767,20 @@ export default function App() {
               subscriptionPlan: newPlan
             };
             setCurrentUser(updatedUser);
-            localStorage.setItem('lausanne_job_matcher_auth_account', JSON.stringify(updatedUser));
-            if (currentUser.id) {
-              firestoreSyncService.saveUserAccount(updatedUser);
-            }
-            showToast(`Abonnement ${newPlan === 'pro_lausanne' ? 'Pro' : 'Standard'} activé avec succès !`, 'success');
+            showToast(`Abonnement ${newPlan === 'pro_lausanne' ? 'Pro' : 'Standard'} vérifié et activé avec succès !`, 'success');
+          }}
+        />
+      )}
+
+      {currentUser && (
+        <SecurityAdminModal
+          isOpen={isSecurityAdminOpen}
+          onClose={() => setIsSecurityAdminOpen(false)}
+          currentUser={currentUser}
+          adminBootstrap={adminBootstrap}
+          onUserUpdated={updated => {
+            setCurrentUser(updated);
+            showToast('Privilèges administrateur vérifiés.', 'success');
           }}
         />
       )}

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { JobOffer, UserProfile } from '../types';
 import { sanitizeUrl } from '../utils/security';
+import { secureFetch } from '../utils/apiClient';
 
 interface JobRadarViewProps {
   userProfile: UserProfile;
@@ -63,7 +64,7 @@ export const JobRadarView: React.FC<JobRadarViewProps> = ({
     setHasScanned(true);
 
     try {
-      const response = await fetch('/api/discover-jobs', {
+      const response = await secureFetch('/api/discover-jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -30,6 +30,7 @@ import {
 import jsPDF from 'jspdf';
 import { UserAccount, calculateTrialDaysRemaining } from '../types/auth';
 import { UserProfile } from '../types';
+import { secureFetch } from '../utils/apiClient';
 
 interface SubscriptionModalProps {
   isOpen: boolean;
@@ -58,6 +59,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [lastInvoice, setLastInvoice] = useState<any>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
 
   // Billing Fields
   const [billingName, setBillingName] = useState(userProfile?.fullName || currentUser.fullName || 'Marc Delarue');
@@ -105,64 +107,48 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   const monthlySalary = Math.round(targetSalaryChf / 12);
   const potentialSavings = monthlySalary * 2; // Gagner 2 mois de recherche
 
-  // Step 3 Checkout Action
+  // Step 3 Checkout Action — Strictly Verified Server-Side (Zero client-side upgrade bypass)
   const handleProcessOrder = async () => {
     setIsProcessing(true);
+    setPaymentError(null);
     try {
-      const response = await fetch('/api/create-subscription', {
+      const response = await secureFetch('/api/create-subscription', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           planId: selectedPlan,
           paymentMethod,
           billingCycle,
-          userEmail: currentUser.email,
+          expectedAmountChf: totalChargeChf,
           candidateName: billingName,
-          address: `${billingAddress}, ${billingPostalCode} ${billingCity} (${billingCanton})`
+          billingAddress: {
+            street: billingAddress,
+            postalCode: billingPostalCode,
+            city: billingCity,
+            canton: billingCanton
+          }
         })
       });
 
       const data = await response.json();
-      if (response.ok && data.success) {
-        setLastInvoice(data.invoice);
-        onUpgradePlan(selectedPlan);
-        setSuccessMsg(
-          `Félicitations ! Votre abonnement ${
-            selectedPlan === 'pro_lausanne' ? 'Pro Élite' : 'Standard'
-          } est immédiatement actif.`
+      if (!response.ok || !data.success || !data.invoice?.verificationSignature) {
+        setPaymentError(
+          data.error ||
+            'Le paiement ou le tarif n’a pas pu être vérifié par le serveur. Aucune facturation n’a été appliquée.'
         );
-        setFunnelStep(4); // Advance to confirmation & receipts step
-      } else {
-        // Fallback simulated success
-        const fallbackInv = {
-          invoiceNumber: `CH-INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`,
-          date: new Date().toISOString().slice(0, 10),
-          planId: selectedPlan,
-          planName: selectedPlan === 'pro_lausanne' ? 'Abonnement Pro & Cadres Supérieurs' : 'Abonnement Standard Lausanne',
-          amountChf: totalChargeChf,
-          netChf: netAmount,
-          vatChf: vatAmount,
-          currency: 'CHF',
-          vatRate: '8.1%',
-          creditor: {
-            name: 'Job Matcher Suisse Sàrl',
-            address: 'Rue de Bourg 28, 1003 Lausanne (Vaud)',
-            tvaNumber: 'CHE-412.890.312 TVA',
-            iban: 'CH93 0076 2011 6238 5295 7',
-            bic: 'BCVDCH2L'
-          },
-          paymentMethod,
-          taxDeductibleNote: 'Frais de perfectionnement professionnel et recherche d\'emploi déductibles fiscalement (art. 33 LIFD et art. 37 LI-VD).'
-        };
-        setLastInvoice(fallbackInv);
-        onUpgradePlan(selectedPlan);
-        setSuccessMsg(`Félicitations ! Votre abonnement ${selectedPlan === 'pro_lausanne' ? 'Pro' : 'Standard'} est activé.`);
-        setFunnelStep(4);
+        return;
       }
-    } catch (err) {
-      console.warn('Subscription error, using fallback confirmation:', err);
+
+      setLastInvoice(data.invoice);
       onUpgradePlan(selectedPlan);
+      setSuccessMsg(
+        `Paiement vérifié (${data.invoice.invoiceNumber}). Votre abonnement ${
+          selectedPlan === 'pro_lausanne' ? 'Pro Élite' : 'Standard'
+        } est immédiatement actif.`
+      );
       setFunnelStep(4);
+    } catch {
+      setPaymentError('Impossible de vérifier la transaction auprès du serveur. Veuillez réessayer.');
     } finally {
       setIsProcessing(false);
     }
@@ -925,6 +911,11 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
           {/* STEP 3: Payment Gateway (Stripe Card / Twint vs Swiss QR-Bill) */}
           {funnelStep === 3 && (
             <div className="space-y-6 animate-fade-in">
+              {paymentError && (
+                <div className="p-3.5 rounded-xl bg-red-950/70 border border-red-700 text-red-200 text-xs font-medium">
+                  {paymentError}
+                </div>
+              )}
               <div className="space-y-4">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <Lock className="w-4 h-4 text-emerald-400" />

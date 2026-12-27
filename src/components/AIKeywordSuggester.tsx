@@ -14,6 +14,7 @@ import {
   Zap
 } from 'lucide-react';
 import { JobOffer, UserProfile } from '../types';
+import { secureFetch } from '../utils/apiClient';
 
 export interface SuggestedKeyword {
   keyword: string;
@@ -85,7 +86,7 @@ export const AIKeywordSuggester: React.FC<AIKeywordSuggesterProps> = ({
   const handleAnalyzeKeywords = async () => {
     setIsLoading(true);
     try {
-      const response = await fetch('/api/suggest-missing-keywords', {
+      const response = await secureFetch('/api/suggest-missing-keywords', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { JobOffer, JobStatus, UserProfile } from '../types';
 import { sanitizeUrl } from '../utils/security';
+import { secureFetch } from '../utils/apiClient';
 
 interface DailyReportModalProps {
   jobs: JobOffer[];
@@ -78,7 +79,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
 
   const loadReport = () => {
     setIsLoading(true);
-    fetch('/api/generate-daily-report', {
+    secureFetch('/api/generate-daily-report', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jobOffers: jobs })
@@ -132,7 +133,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
   const handleOpenFollowUp = async (job: JobOffer, type: 'j7' | 'j14') => {
     setIsGeneratingFollowUp(true);
     try {
-      const response = await fetch('/api/generate-follow-up', {
+      const response = await secureFetch('/api/generate-follow-up', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -607,6 +608,7 @@ export const DailyReportModal: React.FC<DailyReportModalProps> = ({
               <iframe
                 title="Aperçu du Rapport 8h00"
                 srcDoc={reportHtml}
+                sandbox=""
                 className="w-full h-[520px] rounded-xl bg-white border-0"
               />
             </div>

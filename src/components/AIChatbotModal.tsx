@@ -17,6 +17,9 @@ import {
   Cpu,
   Award
 } from 'lucide-react';
+import { secureFetch } from '../utils/apiClient';
+
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 
 interface ChatMessage {
   id: string;
@@ -89,7 +92,7 @@ export const AIChatbotModal: React.FC<AIChatbotModalProps> = ({ isOpen, onClose,
     setIsLoading(true);
 
     try {
-      const response = await fetch('/api/chat', {
+      const response = await secureFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -151,7 +154,15 @@ export const AIChatbotModal: React.FC<AIChatbotModalProps> = ({ isOpen, onClose,
       setIsRecording(true);
     } catch (err) {
       console.error('Microphone access denied:', err);
-      alert("Impossible d'accéder au microphone. Veuillez autoriser l'accès audio dans votre navigateur.");
+      setMessages(prev => [
+        ...prev,
+        {
+          id: `mic-err-${Date.now()}`,
+          role: 'model',
+          text: "Impossible d'accéder au microphone. Veuillez autoriser l'accès audio dans votre navigateur.",
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }
+      ]);
     }
   };
 
@@ -164,25 +175,42 @@ export const AIChatbotModal: React.FC<AIChatbotModalProps> = ({ isOpen, onClose,
 
   // Transcribe audio using backend gemini-3.5-transcribe endpoint
   const transcribeAudioBlob = async (blob: Blob) => {
+    if (blob.size > MAX_AUDIO_BYTES) {
+      setMessages(prev => [
+        ...prev,
+        {
+          id: `aud-err-${Date.now()}`,
+          role: 'model',
+          text: 'Enregistrement audio trop volumineux (limite de sécurité : 10 Mo maximum).',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }
+      ]);
+      return;
+    }
     setIsTranscribing(true);
     try {
       const reader = new FileReader();
       reader.readAsDataURL(blob);
       reader.onloadend = async () => {
-        const base64Data = reader.result as string;
-        const res = await fetch('/api/transcribe-audio', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            audioBase64: base64Data,
-            mimeType: 'audio/webm'
-          })
-        });
-        const data = await res.json();
-        if (data.transcription) {
-          setInputText(prev => (prev ? `${prev} ${data.transcription}` : data.transcription));
+        try {
+          const base64Data = reader.result as string;
+          const res = await secureFetch('/api/transcribe-audio', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              audioBase64: base64Data,
+              mimeType: 'audio/webm'
+            })
+          });
+          const data = await res.json();
+          if (res.ok && data.transcription) {
+            setInputText(prev => (prev ? `${prev} ${data.transcription}` : data.transcription));
+          }
+        } catch (innerErr) {
+          console.error('Transcription upload error:', innerErr);
+        } finally {
+          setIsTranscribing(false);
         }
-        setIsTranscribing(false);
       };
     } catch (err) {
       console.error('Transcription error:', err);

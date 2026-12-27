@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import { JobOffer, UserProfile } from '../types';
+import { secureFetch } from '../utils/apiClient';
 
 interface InterviewCoachViewProps {
   jobs: JobOffer[];
@@ -78,7 +79,7 @@ export const InterviewCoachView: React.FC<InterviewCoachViewProps> = ({
     setFeedback(null);
     setCandidateAnswer('');
 
-    fetch('/api/interview-coach', {
+    secureFetch('/api/interview-coach', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -110,7 +111,7 @@ export const InterviewCoachView: React.FC<InterviewCoachViewProps> = ({
 
     setIsEvaluating(true);
     try {
-      const response = await fetch('/api/interview-coach', {
+      const response = await secureFetch('/api/interview-coach', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

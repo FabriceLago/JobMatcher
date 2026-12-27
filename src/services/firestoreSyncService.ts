@@ -10,6 +10,8 @@ import {
   setDoc,
   getDoc,
   collection,
+  query,
+  limit,
   onSnapshot,
   deleteDoc
 } from 'firebase/firestore';
@@ -20,7 +22,7 @@ export type FirestoreSyncStatus =
   | 'connected'
   | 'syncing'
   | 'quota_exhausted'
-  | 'demo_local'
+  | 'local_session'
   | 'offline';
 
 export interface FirestoreStatusInfo {
@@ -30,9 +32,6 @@ export interface FirestoreStatusInfo {
   lastSyncTime?: string;
 }
 
-/**
- * Checks if the Firebase quota circuit breaker has been tripped for this session.
- */
 function isQuotaExhausted(): boolean {
   if (typeof window !== 'undefined') {
     return (
@@ -43,7 +42,6 @@ function isQuotaExhausted(): boolean {
   return false;
 }
 
-// Internal Pub/Sub for live status updates across components
 type StatusListener = (info: FirestoreStatusInfo) => void;
 const listeners = new Set<StatusListener>();
 
@@ -68,9 +66,29 @@ export function subscribeFirestoreStatus(callback: StatusListener): () => void {
   };
 }
 
+function stripUndefined<T extends Record<string, any>>(obj: T): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 /**
- * React Hook: Obtains the real-time Cloud Firestore connection & quota status
+ * Strictly verifies that the user has a verified Firebase Authentication session matching userId.
+ * Zero unauthenticated/demo bypasses allowed.
  */
+function canSyncWithFirestore(userId: string | undefined): boolean {
+  if (!userId || isQuotaExhausted()) return false;
+  return Boolean(
+    auth.currentUser &&
+      auth.currentUser.uid === userId &&
+      auth.currentUser.emailVerified
+  );
+}
+
 export function useFirestoreSyncStatus(currentUserId?: string): FirestoreStatusInfo {
   const [status, setStatus] = useState<FirestoreStatusInfo>(() => {
     if (isQuotaExhausted()) {
@@ -80,10 +98,10 @@ export function useFirestoreSyncStatus(currentUserId?: string): FirestoreStatusI
         isQuotaExhausted: true
       };
     }
-    if (currentUserId?.startsWith('demo-')) {
+    if (!canSyncWithFirestore(currentUserId)) {
       return {
-        status: 'demo_local',
-        message: 'Mode Démo (Stockage local sécurisé)',
+        status: 'local_session',
+        message: 'Session serveur chiffrée active',
         isQuotaExhausted: false
       };
     }
@@ -133,10 +151,10 @@ export function useFirestoreSyncStatus(currentUserId?: string): FirestoreStatusI
     };
   }
 
-  if (currentUserId?.startsWith('demo-')) {
+  if (!canSyncWithFirestore(currentUserId)) {
     return {
-      status: 'demo_local',
-      message: 'Session Démo (Stockage local actif)',
+      status: 'local_session',
+      message: 'Session serveur chiffrée active',
       isQuotaExhausted: false,
       lastSyncTime: status.lastSyncTime
     };
@@ -145,39 +163,40 @@ export function useFirestoreSyncStatus(currentUserId?: string): FirestoreStatusI
   return status;
 }
 
-/**
- * Checks whether the current session is authorized to sync with Firestore.
- * Supports both authenticated Firebase users and demo sandbox sessions
- * authorized by firestore.rules, and respects quota limits.
- */
-function canSyncWithFirestore(userId: string | undefined): boolean {
-  if (!userId || isQuotaExhausted()) return false;
-  if (userId === 'demo-user-lausanne' || userId.startsWith('demo-')) return true;
-  return Boolean(auth.currentUser && auth.currentUser.uid === userId);
-}
-
 export const firestoreSyncService = {
-  // 0. Save or Update User Account Identity in /users/{userId}
+  // 0. Save or Update User Account Identity in /users/{userId} (strict schema: never writes role/subscriptionPlan)
   async saveUserAccount(account: UserAccount): Promise<void> {
     if (!canSyncWithFirestore(account.id)) return;
     const docPath = `users/${account.id}`;
     try {
       const docRef = doc(db, 'users', account.id);
-      await setDoc(docRef, {
-        uid: account.id,
-        email: account.email,
-        fullName: account.fullName,
-        trialExpiresAt: account.trialExpiresAt,
-        subscriptionPlan: account.subscriptionPlan,
-        updatedAt: new Date().toISOString(),
-        createdAt: account.createdAt || new Date().toISOString()
-      }, { merge: true });
+      const existing = await getDoc(docRef);
+      const nowIso = new Date().toISOString();
+      if (!existing.exists()) {
+        await setDoc(docRef, {
+          uid: account.id,
+          email: account.email.slice(0, 256),
+          fullName: (account.fullName || 'Candidat').slice(0, 128),
+          createdAt: account.createdAt || nowIso,
+          updatedAt: nowIso,
+          trialStartedAt: account.trialStartedAt || nowIso,
+          trialExpiresAt: account.trialExpiresAt || nowIso
+        });
+      } else {
+        await setDoc(
+          docRef,
+          {
+            fullName: (account.fullName || 'Candidat').slice(0, 128),
+            updatedAt: nowIso
+          },
+          { merge: true }
+        );
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, docPath);
     }
   },
 
-  // Fetch User Account Identity from /users/{userId}
   async getUserAccount(userId: string): Promise<UserAccount | null> {
     if (!canSyncWithFirestore(userId)) return null;
     const docPath = `users/${userId}`;
@@ -200,17 +219,19 @@ export const firestoreSyncService = {
     const docPath = `users/${userId}/profiles/main`;
     try {
       const docRef = doc(db, 'users', userId, 'profiles', 'main');
-      await setDoc(docRef, {
+      const payload = stripUndefined({
         ...profile,
         userId,
+        fullName: (profile.fullName || 'Candidat').slice(0, 128),
+        summary: (profile.summary || '').slice(0, 4000),
         updatedAt: new Date().toISOString()
-      }, { merge: true });
+      });
+      await setDoc(docRef, payload, { merge: true });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, docPath);
     }
   },
 
-  // 2. Fetch User Candidate Profile
   async getUserProfile(userId: string): Promise<UserProfile | null> {
     if (!canSyncWithFirestore(userId)) return null;
     const docPath = `users/${userId}/profiles/main`;
@@ -227,7 +248,6 @@ export const firestoreSyncService = {
     }
   },
 
-  // 3. Realtime Listener for Candidate Profile
   subscribeToProfile(
     userId: string,
     onData: (profile: UserProfile) => void
@@ -236,7 +256,7 @@ export const firestoreSyncService = {
     const docPath = `users/${userId}/profiles/main`;
     const docRef = doc(db, 'users', userId, 'profiles', 'main');
 
-    const unsubscribe = onSnapshot(
+    return onSnapshot(
       docRef,
       (snapshot) => {
         if (snapshot.exists()) {
@@ -247,27 +267,29 @@ export const firestoreSyncService = {
         handleFirestoreError(error, OperationType.GET, docPath);
       }
     );
-
-    return unsubscribe;
   },
 
-  // 4. Save a single Job Offer to the User's personal pipeline
   async saveJobOffer(userId: string, job: JobOffer): Promise<void> {
     if (!canSyncWithFirestore(userId)) return;
     const docPath = `users/${userId}/jobs/${job.id}`;
     try {
       const jobDocRef = doc(db, 'users', userId, 'jobs', job.id);
-      await setDoc(jobDocRef, {
+      const payload = stripUndefined({
         ...job,
         userId,
+        title: (job.title || 'Poste').slice(0, 256),
+        company: (job.company || 'Entreprise').slice(0, 256),
+        url: (job.url || '').slice(0, 2048),
+        rawText: (job.rawText || '').slice(0, 40000),
+        theWhy: (job.theWhy || '').slice(0, 2000),
         updatedAt: new Date().toISOString()
-      }, { merge: true });
+      });
+      await setDoc(jobDocRef, payload, { merge: true });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, docPath);
     }
   },
 
-  // 5. Delete a Job Offer from the User's pipeline
   async deleteJobOffer(userId: string, jobId: string): Promise<void> {
     if (!canSyncWithFirestore(userId)) return;
     const docPath = `users/${userId}/jobs/${jobId}`;
@@ -279,7 +301,6 @@ export const firestoreSyncService = {
     }
   },
 
-  // 6. Realtime Listener for User's Job Pipeline
   subscribeToJobs(
     userId: string,
     onData: (jobs: JobOffer[]) => void
@@ -287,13 +308,14 @@ export const firestoreSyncService = {
     if (!canSyncWithFirestore(userId)) return () => {};
     const collectionPath = `users/${userId}/jobs`;
     const collRef = collection(db, 'users', userId, 'jobs');
+    const boundedQuery = query(collRef, limit(100));
 
-    const unsubscribe = onSnapshot(
-      collRef,
+    return onSnapshot(
+      boundedQuery,
       (snapshot) => {
         const jobs: JobOffer[] = [];
-        snapshot.forEach((doc) => {
-          jobs.push(doc.data() as JobOffer);
+        snapshot.forEach((d) => {
+          jobs.push(d.data() as JobOffer);
         });
         if (jobs.length > 0) {
           onData(jobs);
@@ -303,7 +325,5 @@ export const firestoreSyncService = {
         handleFirestoreError(error, OperationType.LIST, collectionPath);
       }
     );
-
-    return unsubscribe;
   }
 };

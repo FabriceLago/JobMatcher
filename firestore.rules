@@ -2,69 +2,260 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // 1. Global Default-Deny Catch-All (Safety Net)
+    // =========================================================================
+    // 1. GLOBAL DEFAULT-DENY SAFETY NET
+    // =========================================================================
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Hardened Security Primitives
+    // =========================================================================
+    // 2. REUSABLE SECURITY PRIMITIVES
+    // =========================================================================
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
-
-    function isDemoOrOwner(userId) {
-      return isOwner(userId) || userId == 'demo-user-lausanne' || userId.matches('^demo-.*$');
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // 2. Users Collection & Subcollections (Strict Tenant Isolation with Demo Sandbox Support)
+    function isVerifiedOwner(userId) {
+      return isVerifiedEmail() && request.auth.uid == userId && isValidId(userId);
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'delapipen@gmail.com'
+      );
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalList(data, field, maxLen) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxLen);
+    }
+
+    function isOptionalMap(data, field) {
+      return !(field in data) || data[field] is map;
+    }
+
+    // =========================================================================
+    // 3. STRICT SCHEMA VALIDATORS (NO CLIENT ROLE / BILLING ESCALATION)
+    // =========================================================================
+    function isValidUserCreate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'fullName', 'createdAt', 'updatedAt', 'trialStartedAt', 'trialExpiresAt']) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 256 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 128 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        isOptionalString(data, 'updatedAt', 64) &&
+        isOptionalString(data, 'trialStartedAt', 64) &&
+        isOptionalString(data, 'trialExpiresAt', 64);
+    }
+
+    function isValidUserUpdate(newData, oldData, userId) {
+      return newData.keys().hasOnly(['uid', 'email', 'fullName', 'createdAt', 'updatedAt', 'trialStartedAt', 'trialExpiresAt']) &&
+        newData.diff(oldData).affectedKeys().hasOnly(['fullName', 'updatedAt']) &&
+        newData.uid == oldData.uid &&
+        newData.uid == userId &&
+        newData.email == oldData.email &&
+        newData.createdAt == oldData.createdAt &&
+        newData.fullName is string && newData.fullName.size() >= 1 && newData.fullName.size() <= 128 &&
+        isOptionalString(newData, 'updatedAt', 64);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'fullName']) &&
+        data.keys().hasOnly([
+          'userId', 'fullName', 'jobTitle', 'email', 'phone', 'address', 'city', 'canton',
+          'maxCommuteKm', 'nationalityStatus', 'nationalityLabel', 'activityRateMin',
+          'activityRateMax', 'contractPreferences', 'yearsOfExperience', 'salaryPosture',
+          'summary', 'skills', 'learnedSkills', 'experiences', 'diplomas',
+          'swissCertificates', 'rgpdSettings', 'cvFileName', 'cvUploadedAt',
+          'hasCvUploaded', 'updatedAt'
+        ]) &&
+        data.userId == userId &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 128 &&
+        isOptionalString(data, 'jobTitle', 160) &&
+        isOptionalString(data, 'email', 256) &&
+        isOptionalString(data, 'phone', 64) &&
+        isOptionalString(data, 'address', 256) &&
+        isOptionalString(data, 'city', 64) &&
+        isOptionalString(data, 'canton', 16) &&
+        isOptionalNumber(data, 'maxCommuteKm', 0, 300) &&
+        (!('nationalityStatus' in data) || data.nationalityStatus in ['swiss', 'permit_c', 'permit_b', 'eu_efta', 'other']) &&
+        isOptionalString(data, 'nationalityLabel', 128) &&
+        isOptionalNumber(data, 'activityRateMin', 0, 100) &&
+        isOptionalNumber(data, 'activityRateMax', 0, 100) &&
+        isOptionalList(data, 'contractPreferences', 10) &&
+        isOptionalNumber(data, 'yearsOfExperience', 0, 70) &&
+        isOptionalString(data, 'salaryPosture', 256) &&
+        isOptionalString(data, 'summary', 4000) &&
+        isOptionalMap(data, 'skills') &&
+        isOptionalList(data, 'learnedSkills', 100) &&
+        isOptionalList(data, 'experiences', 40) &&
+        isOptionalList(data, 'diplomas', 30) &&
+        isOptionalList(data, 'swissCertificates', 30) &&
+        isOptionalMap(data, 'rgpdSettings') &&
+        isOptionalString(data, 'cvFileName', 160) &&
+        isOptionalString(data, 'cvUploadedAt', 64) &&
+        isOptionalBool(data, 'hasCvUploaded') &&
+        isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidUserJob(data, userId, jobId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'company', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'url', 'title', 'company', 'location', 'recruiterName',
+          'recruiterTitle', 'contractType', 'activityRateMin', 'activityRateMax',
+          'publicationDate', 'matchScore', 'status', 'isEliminated', 'eliminationReason',
+          'precisionIndex', 'theWhy', 'actionChannel', 'jobLanguage', 'rawText',
+          'matchBreakdown', 'optionBQuestions', 'tailoredDossier', 'appliedDate',
+          'appliedNotes', 'historyLog', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == jobId &&
+        data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 256 &&
+        data.company is string && data.company.size() >= 1 && data.company.size() <= 256 &&
+        data.status in ['to_validate', 'waiting_info', 'ready_to_send', 'applied', 'rejected'] &&
+        isOptionalString(data, 'url', 2048) &&
+        isOptionalString(data, 'location', 128) &&
+        isOptionalString(data, 'recruiterName', 128) &&
+        isOptionalString(data, 'recruiterTitle', 128) &&
+        isOptionalString(data, 'contractType', 64) &&
+        isOptionalNumber(data, 'activityRateMin', 0, 100) &&
+        isOptionalNumber(data, 'activityRateMax', 0, 100) &&
+        isOptionalString(data, 'publicationDate', 64) &&
+        isOptionalNumber(data, 'matchScore', 0, 100) &&
+        isOptionalBool(data, 'isEliminated') &&
+        isOptionalString(data, 'eliminationReason', 1000) &&
+        (!('precisionIndex' in data) || data.precisionIndex in ['precise', 'vague_to_verify']) &&
+        isOptionalString(data, 'theWhy', 2000) &&
+        isOptionalMap(data, 'actionChannel') &&
+        (!('jobLanguage' in data) || data.jobLanguage in ['FR', 'EN', 'DE']) &&
+        isOptionalString(data, 'rawText', 40000) &&
+        isOptionalMap(data, 'matchBreakdown') &&
+        isOptionalList(data, 'optionBQuestions', 30) &&
+        isOptionalMap(data, 'tailoredDossier') &&
+        isOptionalString(data, 'appliedDate', 64) &&
+        isOptionalString(data, 'appliedNotes', 2000) &&
+        isOptionalList(data, 'historyLog', 100) &&
+        isOptionalString(data, 'createdAt', 64) &&
+        isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidDailyReport(data, userId) {
+      return data.keys().hasAll(['userId', 'dateFormatted', 'reportText', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'dateFormatted', 'reportText', 'count', 'createdAt']) &&
+        data.userId == userId &&
+        data.dateFormatted is string && data.dateFormatted.size() <= 128 &&
+        data.reportText is string && data.reportText.size() <= 20000 &&
+        isOptionalNumber(data, 'count', 0, 500) &&
+        data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidOrpEntry(data, userId) {
+      return data.keys().hasAll(['userId', 'company', 'position', 'appliedDate']) &&
+        data.keys().hasOnly(['userId', 'company', 'position', 'appliedDate', 'channel', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+        data.userId == userId &&
+        data.company is string && data.company.size() >= 1 && data.company.size() <= 256 &&
+        data.position is string && data.position.size() >= 1 && data.position.size() <= 256 &&
+        data.appliedDate is string && data.appliedDate.size() <= 64 &&
+        isOptionalString(data, 'channel', 128) &&
+        isOptionalString(data, 'status', 64) &&
+        isOptionalString(data, 'notes', 2000) &&
+        isOptionalString(data, 'createdAt', 64) &&
+        isOptionalString(data, 'updatedAt', 64);
+    }
+
+    // =========================================================================
+    // 4. LOCKED ADMIN REGISTRY (NO CLIENT ACCESS)
+    // =========================================================================
+    match /admins/{adminId} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // 5. USERS COLLECTION & ISOLATED SUBCOLLECTIONS
+    // =========================================================================
     match /users/{userId} {
-      // Individual user document
-      allow read, write: if isDemoOrOwner(userId) && isValidId(userId);
+      allow get: if isVerifiedOwner(userId) || isAdmin();
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId) && isValidUserCreate(request.resource.data, userId);
+      allow update: if isVerifiedOwner(userId) && isValidUserUpdate(request.resource.data, resource.data, userId);
+      allow delete: if false;
 
-      // Candidate Master Profile: users/{userId}/profiles/main (and all profile documents)
       match /profiles/{profileId} {
-        allow read, write: if isDemoOrOwner(userId);
+        allow get: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(profileId);
+        allow list: if isVerifiedOwner(userId) && request.query.limit <= 10;
+        allow create: if isVerifiedOwner(userId) && profileId == 'main' && isValidUserProfile(request.resource.data, userId);
+        allow update: if isVerifiedOwner(userId) && profileId == 'main' &&
+          request.resource.data.userId == resource.data.userId &&
+          isValidUserProfile(request.resource.data, userId);
+        allow delete: if false;
       }
 
-      // User's Personal Jobs Collection & ALL nested sub-documents of 'jobs'
       match /jobs/{jobId} {
-        // Direct job document
-        allow read, write: if isDemoOrOwner(userId);
-
-        // All sub-documents and nested sub-collections of 'jobs'
-        match /{allJobSubdocs=**} {
-          allow read, write: if isDemoOrOwner(userId);
-        }
+        allow get: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(jobId);
+        allow list: if isVerifiedOwner(userId) && request.query.limit <= 100;
+        allow create: if isVerifiedOwner(userId) && isValidId(jobId) && isValidUserJob(request.resource.data, userId, jobId);
+        allow update: if isVerifiedOwner(userId) && isValidId(jobId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.id == resource.data.id &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+          isValidUserJob(request.resource.data, userId, jobId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(jobId);
       }
 
-      // User's Daily Reports (8h00 morning ritual)
       match /dailyReports/{reportId} {
-        allow read, write: if isDemoOrOwner(userId);
+        allow get: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(reportId);
+        allow list: if isVerifiedOwner(userId) && request.query.limit <= 50;
+        allow create: if isVerifiedOwner(userId) && isValidId(reportId) && isValidDailyReport(request.resource.data, userId);
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(reportId);
       }
 
-      // User's ORP Job Search Proofs (LACI Vaud compliance)
       match /orpEntries/{entryId} {
-        allow read, write: if isDemoOrOwner(userId);
+        allow get: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(entryId);
+        allow list: if isVerifiedOwner(userId) && request.query.limit <= 100;
+        allow create: if isVerifiedOwner(userId) && isValidId(entryId) && isValidOrpEntry(request.resource.data, userId);
+        allow update: if isVerifiedOwner(userId) && isValidId(entryId) &&
+          request.resource.data.userId == resource.data.userId &&
+          isValidOrpEntry(request.resource.data, userId);
+        allow delete: if isVerifiedOwner(userId) && isValidId(entryId);
       }
 
-      // User's Subscription Invoices & Tax Receipts
+      // Invoices are server-verified financial records: read-only for owner, client writes denied
       match /invoices/{invoiceId} {
-        allow read, write: if isDemoOrOwner(userId);
+        allow get: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(invoiceId);
+        allow list: if isVerifiedOwner(userId) && request.query.limit <= 50;
+        allow create, update, delete: if false;
       }
     }
 
-    // 3. Test Connection Document for Initial Boot Verification
-    match /test/{docId} {
-      allow read: if true;
-      allow write: if false;
+    // =========================================================================
+    // 6. SINGLE-DOCUMENT STARTUP CONNECTION CHECK
+    // =========================================================================
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
     }
   }
 }

@@ -4,7 +4,7 @@ import sys
 
 def create_project_zip(output_path="/tmp/SaaS_Coursea_JobMatcher_Swiss.zip", root_dir="."):
     # Target files and folders to include in Coursera export
-    include_dirs = ["src", "public"]
+    include_dirs = ["src", "public", "server"]
     include_files = [
         "package.json",
         "tsconfig.json",
@@ -36,8 +36,8 @@ def create_project_zip(output_path="/tmp/SaaS_Coursea_JobMatcher_Swiss.zip", roo
                     for file in files:
                         full_path = os.path.join(root, file)
                         rel_path = os.path.relpath(full_path, root_dir)
-                        # Skip unwanted directories
-                        if any(ignored in rel_path for ignored in ["node_modules", ".git", ".cache", "dist"]):
+                        # Skip unwanted or sensitive directories/files
+                        if any(ignored in rel_path for ignored in ["node_modules", ".git", ".cache", "dist", "dev-dist", ".env", ".key", ".pem"]):
                             continue
                         zipf.write(full_path, arcname=rel_path)
 

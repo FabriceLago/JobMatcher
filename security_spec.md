@@ -1,68 +1,27 @@
-# Security Specification & Invariants (Job Matcher Swiss Multi-Tenant)
+# Firestore Security Specification — Job Matcher Suisse
 
-## 1. Data Invariants
+## Phase 1: Data Invariants & Access Matrix
+1. **Global Default Deny**: Any unmatched path is denied (`allow read, write: if false;`).
+2. **Strict Authentication & Verified Email**: All user reads and writes require `request.auth != null` AND `request.auth.token.email_verified == true`. Anonymous `demo-*` bypasses are completely eliminated.
+3. **Tenant Isolation**: Users can only read/write documents inside `/users/{userId}` where `request.auth.uid == userId` and `isValidId(userId)`.
+4. **Privilege & Billing Protection**:
+   - Clients can NEVER write `role`, `isAdmin`, or `subscriptionPlan` on `/users/{userId}`.
+   - `/admins/{adminId}` is completely locked (`allow read, write: if false;`).
+   - `/users/{userId}/invoices/{invoiceId}` is read-only for the owner (`allow get, list: if isVerifiedOwner(userId); allow create, update, delete: if false;`) so users cannot forge CHF payment receipts.
+5. **Immutable Ownership & Timestamps**: `uid`, `userId`, and `createdAt` cannot be modified after creation.
+6. **Strict Schema & Bounds**: Every document enforces `.keys().hasAll(...)`, `.keys().hasOnly(...)`, data types, numeric ranges (`0 <= matchScore <= 100`, `0 <= activityRateMin <= 100`), enums (`status`, `nationalityStatus`, `jobLanguage`), and string/list size limits.
+7. **Startup Connection Check**: Only `/test/connection` permits `allow get: if true;` (list and write denied; wildcard `/test/{docId}` removed).
 
-1. **User Isolation (Multi-Tenancy)**:
-   - A user can ONLY read, create, update, and delete documents under their own user path (`/users/{userId}/**` where `request.auth.uid == userId`).
-   - Cross-user data access is strictly forbidden (zero-trust tenancy).
-
-2. **Attribute Integrity**:
-   - The user ID in the document payload must match `request.auth.uid`.
-   - String sizes and array lengths must be strictly bounded to prevent resource exhaustion attacks.
-   - Timestamps must not be arbitrarily spoofed.
-
-3. **Global Safety Net**:
-   - Default deny catch-all `match /{document=**} { allow read, write: if false; }`.
-   - No blanket `allow read: if isSignedIn();` queries.
-
----
-
-## 2. The "Dirty Dozen" Payloads
-
-1. **Foreign User Write (Tenant Spoofing)**:
-   - Attacker `user_B` writes into `/users/user_A/profiles/main`.
-   - Expected: `PERMISSION_DENIED`.
-
-2. **Unauthenticated Read**:
-   - Anonymous unauthenticated client calls `get(/users/user_A)`.
-   - Expected: `PERMISSION_DENIED`.
-
-3. **Cross-Tenant Job Snooping**:
-   - `user_B` tries to list `/users/user_A/jobs`.
-   - Expected: `PERMISSION_DENIED`.
-
-4. **Resource Exhaustion String Injection (Denial of Wallet)**:
-   - Document ID with > 128 characters or invalid characters.
-   - Expected: `PERMISSION_DENIED`.
-
-5. **Payload with 500KB summary field**:
-   - Payload containing `summary` exceeding 50,000 characters.
-   - Expected: `PERMISSION_DENIED`.
-
-6. **Ghost Admin Escalation**:
-   - User updates profile attempting to set `isAdmin: true` or `role: "admin"`.
-   - Expected: `PERMISSION_DENIED`.
-
-7. **Root Collection Injection**:
-   - Attacker creates document in top-level `/system_config` or `/admin`.
-   - Expected: `PERMISSION_DENIED`.
-
-8. **Tampering with other users' tailored dossier**:
-   - `user_B` attempts to overwrite `motivationLetter` in `user_A`'s job dossier.
-   - Expected: `PERMISSION_DENIED`.
-
-9. **Null Auth Deletion**:
-   - Unauthenticated DELETE call to `/users/{userId}/jobs/{jobId}`.
-   - Expected: `PERMISSION_DENIED`.
-
-10. **Query Scraping Without Owner Match**:
-    - Querying all jobs across all users without scoping `where('userId', '==', request.auth.uid)`.
-    - Expected: `PERMISSION_DENIED`.
-
-11. **Client Timestamp Spoofing**:
-    - Setting fake historical creation dates to bypass trial logic.
-    - Expected: Validated through user state control.
-
-12. **Malformed ID Path Traversal**:
-    - Injecting path traversal `../` inside document ID.
-    - Expected: `PERMISSION_DENIED`.
+## Phase 2: Dirty Dozen Attack Payloads (Must All Fail)
+1. **Unauthenticated Demo Bypass**: Anonymous read/write on `/users/demo-user-lausanne` -> DENY.
+2. **Unverified Email Write**: Authenticated user with `email_verified: false` creating `/users/{uid}` -> DENY.
+3. **Cross-Tenant Read/Write**: User A reading or modifying `/users/userB/jobs/job1` -> DENY.
+4. **Role Self-Escalation**: User A creating/updating `/users/userA` with `{ role: 'admin', isAdmin: true }` -> DENY.
+5. **Free Plan Self-Upgrade**: User A writing `{ subscriptionPlan: 'pro_lausanne' }` to `/users/userA` -> DENY.
+6. **Admin Registry Tampering**: User A creating `/admins/userA` -> DENY.
+7. **Forged Invoice Creation**: User A creating `/users/userA/invoices/fake-inv` -> DENY.
+8. **Ownership Hijacking**: User A updating `/users/userA/jobs/job1` with `{ userId: 'userB' }` -> DENY.
+9. **Immutable Creation Date Tampering**: User A modifying `createdAt` on `/users/userA` -> DENY.
+10. **Oversized String / DoS Payload**: User A writing a 50,000-char `title` to `/users/userA/jobs/job1` -> DENY.
+11. **Invalid Enum Status**: User A writing `{ status: 'hacked_status' }` to `/users/userA/jobs/job1` -> DENY.
+12. **Wildcard Test Collection Listing**: Anonymous `list` on `/test` or `get` on `/test/otherDoc` -> DENY.

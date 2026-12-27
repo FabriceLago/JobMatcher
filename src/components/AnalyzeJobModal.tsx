@@ -15,6 +15,7 @@ import {
   Info
 } from 'lucide-react';
 import { JobOffer, UserProfile } from '../types';
+import { secureFetch } from '../utils/apiClient';
 
 interface AnalyzeJobModalProps {
   isOpen: boolean;
@@ -164,7 +165,7 @@ Conditions strictes d'engagement :
     }, 1200);
 
     try {
-      const response = await fetch('/api/analyze-job', {
+      const response = await secureFetch('/api/analyze-job', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

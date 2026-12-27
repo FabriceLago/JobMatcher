@@ -15,6 +15,11 @@ import {
   Film,
   Camera
 } from 'lucide-react';
+import { secureFetch } from '../utils/apiClient';
+import { sanitizeMediaUrl } from '../utils/security';
+
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_MIME = ['image/png', 'image/jpeg', 'image/webp'];
 
 interface MediaStudioModalProps {
   isOpen: boolean;
@@ -48,16 +53,26 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
   const [videoStatusMessage, setVideoStatusMessage] = useState<string>('');
   const videoFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Handle image upload for editing
+  const [imageStatusMessage, setImageStatusMessage] = useState<string | null>(null);
+
+  // Handle image upload for editing (strict MIME & 5 MB cap)
   const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setSelectedSourceImage(reader.result as string);
-      };
-      reader.readAsDataURL(file);
+    setImageStatusMessage(null);
+    if (!file) return;
+    if (!ALLOWED_IMAGE_MIME.includes(file.type)) {
+      setImageStatusMessage('Format non autorisé : utilisez PNG, JPEG ou WebP uniquement.');
+      return;
     }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setImageStatusMessage('Image trop volumineuse (maximum 5 Mo).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setSelectedSourceImage(reader.result as string);
+    };
+    reader.readAsDataURL(file);
   };
 
   // Generate / Edit Image via backend gemini-nano-banana-2.1 endpoint
@@ -65,9 +80,10 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
     if (!imagePrompt.trim() || isGeneratingImage) return;
     setIsGeneratingImage(true);
     setGeneratedImage(null);
+    setImageStatusMessage(null);
 
     try {
-      const res = await fetch('/api/generate-image', {
+      const res = await secureFetch('/api/generate-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -78,17 +94,17 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
         })
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(`Erreur génération (${res.status})`);
+        throw new Error(data.error || `Erreur génération (${res.status})`);
       }
 
-      const data = await res.json();
       if (data.imageUrl) {
         setGeneratedImage(data.imageUrl);
       }
     } catch (err: any) {
       console.error('Image gen error:', err);
-      alert(`Erreur lors de la création d'image : ${err.message}`);
+      setImageStatusMessage(`Erreur lors de la création d'image : ${err.message}`);
     } finally {
       setIsGeneratingImage(false);
     }
@@ -102,7 +118,7 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
     setVideoStatusMessage('Initialisation du modèle Veo 3.1 Fast...');
 
     try {
-      const res = await fetch('/api/generate-video', {
+      const res = await secureFetch('/api/generate-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -113,7 +129,10 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
         })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erreur vidéo (${res.status})`);
+      }
       if (data.mockVideoUrl) {
         // Direct mock video for instant feedback
         setGeneratedVideoUrl(data.mockVideoUrl);
@@ -131,7 +150,7 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
       // Poll every 5 seconds
       const interval = setInterval(async () => {
         try {
-          const statusRes = await fetch('/api/video-status', {
+          const statusRes = await secureFetch('/api/video-status', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ operationName })
@@ -248,7 +267,7 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
                     type="file"
                     ref={fileInputRef}
                     onChange={handleImageFileChange}
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     className="hidden"
                   />
 
@@ -344,10 +363,16 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
                   )}
                 </div>
 
+                {imageStatusMessage && (
+                  <p className="text-xs text-amber-300 bg-amber-950/50 border border-amber-800/60 px-3 py-2 rounded-xl">
+                    {imageStatusMessage}
+                  </p>
+                )}
+
                 {generatedImage && (
                   <div className="flex items-center gap-2 pt-1">
                     <a
-                      href={generatedImage}
+                      href={sanitizeMediaUrl(generatedImage)}
                       download="portrait_professionnel_suisse.png"
                       className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs py-2.5 rounded-xl border border-slate-700 flex items-center justify-center gap-1.5 font-semibold transition-colors cursor-pointer"
                     >
@@ -358,8 +383,8 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
                     {onApplyAvatar && (
                       <button
                         onClick={() => {
-                          onApplyAvatar(generatedImage);
-                          alert("Votre nouveau portrait a été appliqué à votre profil maître !");
+                          onApplyAvatar(sanitizeMediaUrl(generatedImage));
+                          setImageStatusMessage("Votre nouveau portrait a été appliqué à votre profil maître !");
                         }}
                         className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs py-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
@@ -411,13 +436,20 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
                     ref={videoFileInputRef}
                     onChange={e => {
                       const file = e.target.files?.[0];
-                      if (file) {
-                        const reader = new FileReader();
-                        reader.onload = () => setVideoSourceImage(reader.result as string);
-                        reader.readAsDataURL(file);
+                      if (!file) return;
+                      if (!ALLOWED_IMAGE_MIME.includes(file.type)) {
+                        setVideoStatusMessage('Format non autorisé : utilisez PNG, JPEG ou WebP.');
+                        return;
                       }
+                      if (file.size > MAX_IMAGE_BYTES) {
+                        setVideoStatusMessage('Image trop volumineuse (maximum 5 Mo).');
+                        return;
+                      }
+                      const reader = new FileReader();
+                      reader.onload = () => setVideoSourceImage(reader.result as string);
+                      reader.readAsDataURL(file);
                     }}
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp"
                     className="hidden"
                   />
 
@@ -532,7 +564,7 @@ export const MediaStudioModal: React.FC<MediaStudioModalProps> = ({ isOpen, onCl
 
                 {generatedVideoUrl && (
                   <a
-                    href={generatedVideoUrl}
+                    href={sanitizeMediaUrl(generatedVideoUrl)}
                     download="pitch_video_veo_3.mp4"
                     className="w-full bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs py-2.5 rounded-xl border border-slate-700 flex items-center justify-center gap-1.5 font-semibold transition-colors cursor-pointer"
                   >

@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Presentation
 } from 'lucide-react';
+import { secureFetch } from '../utils/apiClient';
 
 interface ExportProjectModalProps {
   isOpen: boolean;
@@ -35,25 +36,38 @@ export const ExportProjectModal: React.FC<ExportProjectModalProps> = ({
   const targetPath = `C:\\Users\\fabri\\Desktop\\Coursera\\SaaS_Coursea`;
   const powershellCmd = `Expand-Archive -Path "$HOME\\Downloads\\SaaS_Coursea_JobMatcher_Swiss.zip" -DestinationPath "${targetPath}" -Force`;
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     setIsDownloading(true);
     setDownloadSuccess(false);
-
-    // Trigger download via invisible anchor
-    const link = document.createElement('a');
-    link.href = '/api/export-project';
-    link.download = 'SaaS_Coursea_JobMatcher_Swiss.zip';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    setTimeout(() => {
-      setIsDownloading(false);
+    try {
+      const response = await secureFetch('/api/export-project', { method: 'GET' });
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        if (onCopyNotice) {
+          onCopyNotice(err.error || 'Accès administrateur requis pour exporter le code source.');
+        }
+        return;
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'SaaS_Coursea_JobMatcher_Swiss.zip';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
       setDownloadSuccess(true);
       if (onCopyNotice) {
         onCopyNotice('Archive ZIP téléchargée ! Prête pour votre dossier Windows.');
       }
-    }, 1500);
+    } catch {
+      if (onCopyNotice) {
+        onCopyNotice('Erreur lors du téléchargement sécurisé de l’archive.');
+      }
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   const handleCopyCommand = () => {

@@ -24,6 +24,7 @@ import {
 import { JobOffer, JobStatus, UserProfile, TailoredDossier } from '../types';
 import { pdfExportService } from '../services/pdfExportService';
 import { sanitizeUrl } from '../utils/security';
+import { secureFetch } from '../utils/apiClient';
 
 interface DossierModalProps {
   job: JobOffer | null;
@@ -206,7 +207,7 @@ export const DossierModal: React.FC<DossierModalProps> = ({
     setSelectedLanguage(newLang);
     setIsRegenerating(true);
     try {
-      const response = await fetch('/api/generate-dossier', {
+      const response = await secureFetch('/api/generate-dossier', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

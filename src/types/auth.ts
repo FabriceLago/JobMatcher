@@ -14,6 +14,9 @@ export interface UserAccount {
   id: string;
   email: string;
   fullName: string;
+  role?: 'user' | 'admin';
+  provider?: 'password' | 'google';
+  emailVerified?: boolean;
   createdAt: string;
   trialStartedAt: string;
   trialExpiresAt: string;

@@ -2,17 +2,18 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "Represents an authenticated user account in Job Matcher",
+      "description": "Represents an authenticated user account in Job Matcher Suisse",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "maxLength": 256 },
         "fullName": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" },
-        "trialExpiresAt": { "type": "string" }
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "trialStartedAt": { "type": "string", "maxLength": 64 },
+        "trialExpiresAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["uid", "email"]
+      "required": ["uid", "email", "fullName", "createdAt"]
     },
     "UserProfile": {
       "title": "UserProfile",
@@ -21,18 +22,34 @@
       "properties": {
         "userId": { "type": "string", "maxLength": 128 },
         "fullName": { "type": "string", "maxLength": 128 },
-        "jobTitle": { "type": "string", "maxLength": 128 },
+        "jobTitle": { "type": "string", "maxLength": 160 },
         "email": { "type": "string", "maxLength": 256 },
         "phone": { "type": "string", "maxLength": 64 },
+        "address": { "type": "string", "maxLength": 256 },
         "city": { "type": "string", "maxLength": 64 },
         "canton": { "type": "string", "maxLength": 16 },
-        "nationalityStatus": { "type": "string", "maxLength": 32 },
+        "maxCommuteKm": { "type": "number" },
+        "nationalityStatus": {
+          "type": "string",
+          "enum": ["swiss", "permit_c", "permit_b", "eu_efta", "other"]
+        },
+        "nationalityLabel": { "type": "string", "maxLength": 128 },
         "activityRateMin": { "type": "number" },
         "activityRateMax": { "type": "number" },
+        "contractPreferences": { "type": "array" },
         "yearsOfExperience": { "type": "number" },
         "salaryPosture": { "type": "string", "maxLength": 256 },
-        "summary": { "type": "string", "maxLength": 2048 },
-        "updatedAt": { "type": "string" }
+        "summary": { "type": "string", "maxLength": 4000 },
+        "skills": { "type": "object" },
+        "learnedSkills": { "type": "array" },
+        "experiences": { "type": "array" },
+        "diplomas": { "type": "array" },
+        "swissCertificates": { "type": "array" },
+        "rgpdSettings": { "type": "object" },
+        "cvFileName": { "type": "string", "maxLength": 160 },
+        "cvUploadedAt": { "type": "string", "maxLength": 64 },
+        "hasCvUploaded": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["userId", "fullName"]
     },
@@ -43,24 +60,97 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "userId": { "type": "string", "maxLength": 128 },
-        "url": { "type": "string", "maxLength": 1024 },
+        "url": { "type": "string", "maxLength": 2048 },
         "title": { "type": "string", "maxLength": 256 },
         "company": { "type": "string", "maxLength": 256 },
         "location": { "type": "string", "maxLength": 128 },
-        "status": { "type": "string", "maxLength": 32 },
+        "recruiterName": { "type": "string", "maxLength": 128 },
+        "recruiterTitle": { "type": "string", "maxLength": 128 },
+        "contractType": { "type": "string", "maxLength": 64 },
+        "activityRateMin": { "type": "number" },
+        "activityRateMax": { "type": "number" },
+        "publicationDate": { "type": "string", "maxLength": 64 },
         "matchScore": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["to_validate", "waiting_info", "ready_to_send", "applied", "rejected"]
+        },
         "isEliminated": { "type": "boolean" },
-        "theWhy": { "type": "string", "maxLength": 1024 },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "eliminationReason": { "type": "string", "maxLength": 1000 },
+        "precisionIndex": { "type": "string", "enum": ["precise", "vague_to_verify"] },
+        "theWhy": { "type": "string", "maxLength": 2000 },
+        "actionChannel": { "type": "object" },
+        "jobLanguage": { "type": "string", "enum": ["FR", "EN", "DE"] },
+        "rawText": { "type": "string", "maxLength": 40000 },
+        "matchBreakdown": { "type": "object" },
+        "optionBQuestions": { "type": "array" },
+        "tailoredDossier": { "type": "object" },
+        "appliedDate": { "type": "string", "maxLength": 64 },
+        "appliedNotes": { "type": "string", "maxLength": 2000 },
+        "historyLog": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "userId", "title", "company", "status"]
+    },
+    "DailyReport": {
+      "title": "DailyReport",
+      "description": "Morning 8h00 summary report belonging to a candidate",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "dateFormatted": { "type": "string", "maxLength": 128 },
+        "reportText": { "type": "string", "maxLength": 20000 },
+        "count": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["userId", "dateFormatted", "reportText", "createdAt"]
+    },
+    "OrpEntry": {
+      "title": "OrpEntry",
+      "description": "ORP LACI Vaud job search proof entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "company": { "type": "string", "maxLength": 256 },
+        "position": { "type": "string", "maxLength": 256 },
+        "appliedDate": { "type": "string", "maxLength": 64 },
+        "channel": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["userId", "company", "position", "appliedDate"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Read-only Swiss subscription invoice record (server-issued only)",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "planId": { "type": "string", "enum": ["standard_lausanne", "pro_lausanne"] },
+        "amountChf": { "type": "number" },
+        "currency": { "type": "string", "enum": ["CHF"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["invoiceNumber", "userId", "planId", "amountChf", "currency", "createdAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Server-managed administrator role membership document",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 }
+      },
+      "required": ["uid", "email"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "User",
-      "description": "User account information and profile metadata"
+      "description": "User account metadata (no client-writable role or subscription plan)"
     },
     "/users/{userId}/profiles/{profileId}": {
       "schema": "UserProfile",
@@ -69,6 +159,22 @@
     "/users/{userId}/jobs/{jobId}": {
       "schema": "UserJob",
       "description": "Personalized pipeline of job offers for this candidate"
+    },
+    "/users/{userId}/dailyReports/{reportId}": {
+      "schema": "DailyReport",
+      "description": "Morning 8h00 reports for the candidate"
+    },
+    "/users/{userId}/orpEntries/{entryId}": {
+      "schema": "OrpEntry",
+      "description": "ORP LACI Vaud job search proofs"
+    },
+    "/users/{userId}/invoices/{invoiceId}": {
+      "schema": "Invoice",
+      "description": "Swiss CHF billing receipts (read-only for owner; writes blocked for clients)"
+    },
+    "/admins/{adminId}": {
+      "schema": "Admin",
+      "description": "Locked server-side admin registry"
     }
   }
 }

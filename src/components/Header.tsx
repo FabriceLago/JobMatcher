@@ -48,6 +48,7 @@ interface HeaderProps {
   onOpenTrialModal: () => void;
   onOpenExportProject: () => void;
   onOpenPrdPresentation?: () => void;
+  onOpenSecurityAdmin?: () => void;
   onOpenChatbot?: () => void;
   onOpenMediaStudio?: () => void;
   onOpenMarketIntel?: () => void;
@@ -68,6 +69,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenTrialModal,
   onOpenExportProject,
   onOpenPrdPresentation,
+  onOpenSecurityAdmin,
   onOpenChatbot,
   onOpenMediaStudio,
   onOpenMarketIntel,
@@ -116,13 +118,13 @@ export const Header: React.FC<HeaderProps> = ({
               <RefreshCw className="w-3 h-3 text-blue-400 animate-spin shrink-0" />
               <span>Synchro Cloud...</span>
             </div>
-          ) : firestoreStatus.status === 'demo_local' ? (
+          ) : firestoreStatus.status === 'local_session' ? (
             <div
               className="hidden sm:flex items-center gap-1.5 bg-indigo-950/70 border border-indigo-700/60 text-indigo-300 text-[10px] px-2.5 py-0.5 rounded-full font-medium cursor-help"
-              title="Session Démo : Vos données sont conservées en local sans compte requis."
+              title="Session authentifiée chiffrée par cookie HttpOnly sécurisé."
             >
               <span className="w-1.5 h-1.5 rounded-full bg-indigo-400"></span>
-              <span>Session Démo (Stockage Local)</span>
+              <span>Session Sécurisée</span>
             </div>
           ) : firestoreStatus.status === 'offline' ? (
             <div
@@ -187,16 +189,34 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* Export Windows Coursera Button */}
-          <button
-            onClick={onOpenExportProject}
-            className="flex items-center gap-1 bg-red-950/80 hover:bg-red-900 text-red-200 border border-red-700/80 px-2.5 py-1 rounded-full cursor-pointer transition-colors shadow-sm font-semibold text-[11px]"
-            title="Exporter l'application complète dans C:\Users\fabri\Desktop\Coursera\SaaS_Coursea"
-          >
-            <FolderArchive className="w-3.5 h-3.5 text-red-400" />
-            <span className="hidden sm:inline">Exporter (Windows)</span>
-            <span className="sm:hidden">Exporter</span>
-          </button>
+          {/* Admin Security & Audit Center */}
+          {onOpenSecurityAdmin && (
+            <button
+              onClick={onOpenSecurityAdmin}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-full cursor-pointer transition-colors shadow-sm font-semibold text-[11px] border ${
+                currentUser.role === 'admin'
+                  ? 'bg-emerald-950/80 hover:bg-emerald-900 text-emerald-200 border-emerald-700/80'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+              }`}
+              title="Centre d'administration & journal de sécurité"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">{currentUser.role === 'admin' ? 'Admin Sécurité' : 'Sécurité'}</span>
+            </button>
+          )}
+
+          {/* Export Windows Coursera Button (Admin only) */}
+          {currentUser.role === 'admin' && (
+            <button
+              onClick={onOpenExportProject}
+              className="flex items-center gap-1 bg-red-950/80 hover:bg-red-900 text-red-200 border border-red-700/80 px-2.5 py-1 rounded-full cursor-pointer transition-colors shadow-sm font-semibold text-[11px]"
+              title="Exporter l'application complète (réservé aux administrateurs)"
+            >
+              <FolderArchive className="w-3.5 h-3.5 text-red-400" />
+              <span className="hidden sm:inline">Exporter (Admin)</span>
+              <span className="sm:hidden">Exporter</span>
+            </button>
+          )}
 
           {userProfile.hasCvUploaded ? (
             <button
@@ -545,19 +565,37 @@ export const Header: React.FC<HeaderProps> = ({
           </nav>
 
           <div className="pt-2 border-t border-slate-800/80 flex flex-col gap-2">
-            <button
-              onClick={() => {
-                onOpenExportProject();
-                setMobileMenuOpen(false);
-              }}
-              className="w-full p-2.5 rounded-lg bg-red-950/80 text-red-200 border border-red-700/80 flex items-center justify-between text-xs font-semibold cursor-pointer"
-            >
-              <span className="flex items-center gap-2">
-                <FolderArchive className="w-4 h-4 text-red-400" />
-                <span>Exporter vers dossier Windows Coursea</span>
-              </span>
-              <span className="text-[10px] bg-red-800/60 px-2 py-0.5 rounded">ZIP</span>
-            </button>
+            {onOpenSecurityAdmin && (
+              <button
+                onClick={() => {
+                  onOpenSecurityAdmin();
+                  setMobileMenuOpen(false);
+                }}
+                className="w-full p-2.5 rounded-lg bg-emerald-950/70 text-emerald-200 border border-emerald-700/70 flex items-center justify-between text-xs font-semibold cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <span>{currentUser?.role === 'admin' ? 'Console Admin Sécurité' : 'Centre de Sécurité'}</span>
+                </span>
+                <span className="text-[10px] bg-emerald-800/60 px-2 py-0.5 rounded">AUDIT</span>
+              </button>
+            )}
+
+            {currentUser?.role === 'admin' && (
+              <button
+                onClick={() => {
+                  onOpenExportProject();
+                  setMobileMenuOpen(false);
+                }}
+                className="w-full p-2.5 rounded-lg bg-red-950/80 text-red-200 border border-red-700/80 flex items-center justify-between text-xs font-semibold cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <FolderArchive className="w-4 h-4 text-red-400" />
+                  <span>Exporter vers dossier Windows (Admin)</span>
+                </span>
+                <span className="text-[10px] bg-red-800/60 px-2 py-0.5 rounded">ZIP</span>
+              </button>
+            )}
 
             <div className="grid grid-cols-2 gap-2 text-xs">
               {onOpenChatbot && (

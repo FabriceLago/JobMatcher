@@ -1,5 +1,6 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import dotenv from 'dotenv';
+import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
@@ -7,29 +8,74 @@ import fs from 'fs';
 import { GoogleGenAI, Type, GenerateVideosOperation } from '@google/genai';
 import mammoth from 'mammoth';
 import { UserProfile, JobOffer, OptionBQuestion } from './src/types';
+import {
+  IS_PROD,
+  verifyEnvironment,
+  logSecurityEvent,
+  getSecurityEvents,
+  getClientIp,
+  validatePasswordStrength,
+  verifyPassword,
+  registerPasswordUser,
+  upsertGoogleUser,
+  getUserByEmail,
+  getUserById,
+  serializePublicUser,
+  updateUserSubscription,
+  createPasswordResetToken,
+  consumePasswordResetToken,
+  getAdminBootstrapStatus,
+  claimFirstRunAdminPasscode,
+  verifyAdminPasscode,
+  createSessionForUser,
+  clearSessionCookies,
+  resolveSessionFromRequest,
+  promoteSessionToAdmin,
+  issueCsrfCookie,
+  verifyFirebaseIdToken,
+  enforceHttpsMiddleware,
+  securityHeadersMiddleware,
+  blockExposedFilesMiddleware,
+  strictCorsMiddleware,
+  inputSanitizerMiddleware,
+  csrfProtectionMiddleware,
+  getAuthSession,
+  requireAuth,
+  requireAdmin,
+  validatePublicHttpUrl,
+  validateCvUpload,
+  validateImageUpload,
+  validateAudioUpload,
+  escapeXml,
+  isValidEmail,
+  AUTHORITATIVE_PLANS,
+  createVerifiedPaymentRecord,
+  getVerifiedPayment,
+  safeErrorResponse
+} from './server/security.ts';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Verify environment variables at startup (never logs secret values)
+verifyEnvironment();
+
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-// Security Hardening: Disable technology fingerprinting
+// Reverse proxy trust for accurate HTTPS detection, client IP, and Secure cookies
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
-// Security Hardening: Strict HTTP Security Headers with mic and geo access enabled
-app.use((_req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
-  next();
-});
+// Security Middleware Stack: HTTPS Enforcement -> Security Headers -> Exposed File Guard -> Strict CORS
+app.use(enforceHttpsMiddleware);
+app.use(securityHeadersMiddleware);
+app.use(blockExposedFilesMiddleware);
+app.use(strictCorsMiddleware);
 
-// Security Hardening: In-Memory Sliding Window Rate Limiter
+// Security Hardening: In-Memory Sliding Window Rate Limiter with Suspicious Activity Logging
 interface RateLimitRecord {
   count: number;
   resetAt: number;
@@ -45,21 +91,26 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000);
 
-function createRateLimiter(maxRequests: number, windowMs: number, message: string) {
-  return (req: Request, res: Response, next: () => void) => {
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0].trim() || req.socket.remoteAddress || '127.0.0.1';
-    const key = `${req.baseUrl || req.path}:${ip}`;
+function createRateLimiter(maxRequests: number, windowMs: number, message: string, bucketPrefix: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = getClientIp(req);
+    const key = `${bucketPrefix}:${ip}`;
     const now = Date.now();
 
     const record = rateLimitStore.get(key);
     if (!record || record.resetAt < now) {
       rateLimitStore.set(key, { count: 1, resetAt: now + windowMs });
+      res.setHeader('X-RateLimit-Limit', String(maxRequests));
+      res.setHeader('X-RateLimit-Remaining', String(Math.max(0, maxRequests - 1)));
       return next();
     }
 
     if (record.count >= maxRequests) {
       const retryAfterSec = Math.ceil((record.resetAt - now) / 1000);
+      res.setHeader('X-RateLimit-Limit', String(maxRequests));
+      res.setHeader('X-RateLimit-Remaining', '0');
       res.setHeader('Retry-After', retryAfterSec.toString());
+      logSecurityEvent(req, 'RATE_LIMIT_EXCEEDED', 'warn', `Bucket ${bucketPrefix} exceeded (${maxRequests}/${Math.round(windowMs / 1000)}s)`);
       return res.status(429).json({
         error: message || 'Trop de requêtes. Veuillez patienter avant de renouveler l’opération.',
         retryAfterSeconds: retryAfterSec
@@ -67,20 +118,37 @@ function createRateLimiter(maxRequests: number, windowMs: number, message: strin
     }
 
     record.count += 1;
-    next();
+    res.setHeader('X-RateLimit-Limit', String(maxRequests));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, maxRequests - record.count)));
+    return next();
   };
 }
 
-// Global API rate limit: 120 requests / min
-const globalApiLimiter = createRateLimiter(120, 60 * 1000, 'Quota de requêtes dépassé pour cette minute.');
-// AI & Heavy Operations rate limit: 30 requests / min
-const aiOperationsLimiter = createRateLimiter(30, 60 * 1000, 'Protection anti-abus active : quota temporaire atteint. Réessayez dans 60 secondes.');
+// Tiered Rate Limiters
+const globalApiLimiter = createRateLimiter(120, 60 * 1000, 'Quota de requêtes dépassé pour cette minute.', 'global');
+const aiOperationsLimiter = createRateLimiter(30, 60 * 1000, 'Protection anti-abus active : quota temporaire atteint. Réessayez dans 60 secondes.', 'ai');
+const authStrictLimiter = createRateLimiter(15, 15 * 60 * 1000, 'Trop de tentatives d’authentification. Patientez 15 minutes.', 'auth');
 
-// Apply rate limiter and body size protection
+// Route-aware JSON parser: tight 1 MB global cap; heavy upload routes enforce explicit limits below
+const LARGE_UPLOAD_PATHS = new Set([
+  '/api/parse-cv',
+  '/api/transcribe-audio',
+  '/api/generate-image',
+  '/api/generate-video'
+]);
+const defaultJsonParser = express.json({ limit: '1mb' });
+
 app.use('/api', globalApiLimiter);
-app.use(express.json({ limit: '30mb' }));
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (LARGE_UPLOAD_PATHS.has(req.path)) {
+    return next();
+  }
+  return defaultJsonParser(req, res, next);
+});
+app.use('/api', inputSanitizerMiddleware);
+app.use('/api', csrfProtectionMiddleware);
 
-// Initialize Gemini Client
+// Initialize Gemini Client (Server-side only — API key is never exposed to the browser)
 const geminiApiKey = process.env.GEMINI_API_KEY;
 const ai = geminiApiKey
   ? new GoogleGenAI({
@@ -92,6 +160,263 @@ const ai = geminiApiKey
       },
     })
   : null;
+
+// Track one-time server-side trial extensions
+const extendedTrialUserIds = new Set<string>();
+
+// ============================================================================
+// REAL AUTHENTICATION, EXPIRING PASSWORD RESET & LOCKED ADMIN ROUTES
+// ============================================================================
+app.get('/api/auth/csrf', (req: Request, res: Response) => {
+  const session = resolveSessionFromRequest(req);
+  const csrfToken = issueCsrfCookie(req, res, session?.csrfToken);
+  return res.json({ csrfToken });
+});
+
+app.get('/api/auth/me', (req: Request, res: Response) => {
+  const session = resolveSessionFromRequest(req);
+  if (!session) {
+    const csrfToken = issueCsrfCookie(req, res);
+    return res.json({
+      authenticated: false,
+      user: null,
+      csrfToken,
+      adminBootstrap: getAdminBootstrapStatus()
+    });
+  }
+  const stored = getUserById(session.userId);
+  if (!stored) {
+    clearSessionCookies(req, res);
+    const csrfToken = issueCsrfCookie(req, res);
+    return res.json({ authenticated: false, user: null, csrfToken });
+  }
+  issueCsrfCookie(req, res, session.csrfToken);
+  return res.json({
+    authenticated: true,
+    user: serializePublicUser(stored),
+    csrfToken: session.csrfToken,
+    adminBootstrap: getAdminBootstrapStatus()
+  });
+});
+
+app.post('/api/auth/register', authStrictLimiter, (req: Request, res: Response) => {
+  try {
+    const { email, password, fullName } = req.body || {};
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Adresse email invalide.' });
+    }
+    if (typeof fullName !== 'string' || fullName.trim().length < 2 || fullName.trim().length > 120) {
+      return res.status(400).json({ error: 'Le nom complet doit contenir entre 2 et 120 caractères.' });
+    }
+    const pwdCheck = validatePasswordStrength(password);
+    if (!pwdCheck.valid) {
+      return res.status(400).json({ error: pwdCheck.reason });
+    }
+
+    const user = registerPasswordUser(email, password, fullName);
+    const { session, bearerToken } = createSessionForUser(req, res, user);
+    logSecurityEvent(req, 'AUTH_REGISTER_SUCCESS', 'info', `New account registered (${user.email})`, user.id);
+
+    return res.status(201).json({
+      success: true,
+      user: serializePublicUser(user),
+      csrfToken: session.csrfToken,
+      bearerToken
+    });
+  } catch (err: any) {
+    if (err?.message === 'EMAIL_EXISTS') {
+      logSecurityEvent(req, 'AUTH_REGISTER_DUPLICATE', 'warn', 'Duplicate registration attempt');
+      return res.status(409).json({ error: 'Un compte existe déjà avec cette adresse email.' });
+    }
+    return safeErrorResponse(res, 500, 'Erreur lors de la création du compte.', err);
+  }
+});
+
+app.post('/api/auth/login', authStrictLimiter, (req: Request, res: Response) => {
+  try {
+    const { email, password } = req.body || {};
+    if (!isValidEmail(email) || typeof password !== 'string' || password.length === 0 || password.length > 128) {
+      return res.status(400).json({ error: 'Email et mot de passe requis.' });
+    }
+
+    const user = getUserByEmail(email);
+    if (!user || user.provider !== 'password' || !user.passwordHash) {
+      logSecurityEvent(req, 'AUTH_LOGIN_FAILED', 'warn', `Invalid credentials for ${email.toLowerCase()}`);
+      return res.status(401).json({ error: 'Identifiants invalides.' });
+    }
+
+    if (user.lockedUntil && user.lockedUntil > Date.now()) {
+      const waitMin = Math.ceil((user.lockedUntil - Date.now()) / 60000);
+      logSecurityEvent(req, 'AUTH_LOCKOUT_ACTIVE', 'high', `Locked account login attempt: ${user.email}`, user.id);
+      return res.status(423).json({
+        error: `Compte temporairement verrouillé suite à plusieurs échecs. Réessayez dans ${waitMin} minute(s).`
+      });
+    }
+
+    const valid = verifyPassword(password, user.passwordHash);
+    if (!valid) {
+      user.failedLoginAttempts += 1;
+      if (user.failedLoginAttempts >= 5) {
+        user.lockedUntil = Date.now() + 15 * 60 * 1000;
+        user.failedLoginAttempts = 0;
+        logSecurityEvent(req, 'AUTH_LOCKOUT_TRIGGERED', 'critical', `Account locked after 5 failed attempts: ${user.email}`, user.id);
+      } else {
+        logSecurityEvent(req, 'AUTH_LOGIN_FAILED', 'warn', `Failed password attempt (${user.failedLoginAttempts}/5) for ${user.email}`, user.id);
+      }
+      return res.status(401).json({ error: 'Identifiants invalides.' });
+    }
+
+    user.failedLoginAttempts = 0;
+    user.lockedUntil = undefined;
+    const { session, bearerToken } = createSessionForUser(req, res, user);
+    logSecurityEvent(req, 'AUTH_LOGIN_SUCCESS', 'info', `Password login succeeded (${user.email})`, user.id);
+
+    return res.json({
+      success: true,
+      user: serializePublicUser(user),
+      csrfToken: session.csrfToken,
+      bearerToken
+    });
+  } catch (err) {
+    return safeErrorResponse(res, 500, 'Erreur lors de la connexion.', err);
+  }
+});
+
+app.post('/api/auth/firebase-session', authStrictLimiter, async (req: Request, res: Response) => {
+  try {
+    const { idToken } = req.body || {};
+    if (typeof idToken !== 'string' || idToken.length < 50 || idToken.length > 8192) {
+      return res.status(400).json({ error: 'Jeton d’identité Firebase manquant ou invalide.' });
+    }
+
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified.email) {
+      return res.status(400).json({ error: 'Le compte Google doit fournir une adresse email valide.' });
+    }
+
+    const user = upsertGoogleUser(verified.uid, verified.email, verified.name, verified.emailVerified);
+    const { session, bearerToken } = createSessionForUser(req, res, user);
+    logSecurityEvent(req, 'AUTH_GOOGLE_SUCCESS', 'info', `Verified Google Firebase session (${user.email}, role=${user.role})`, user.id);
+
+    return res.json({
+      success: true,
+      user: serializePublicUser(user),
+      csrfToken: session.csrfToken,
+      bearerToken
+    });
+  } catch (err) {
+    logSecurityEvent(req, 'AUTH_GOOGLE_FAILED', 'high', 'Invalid or forged Firebase ID token rejected');
+    return res.status(401).json({ error: 'Impossible de vérifier le jeton d’authentification Google.' });
+  }
+});
+
+app.post('/api/auth/logout', (req: Request, res: Response) => {
+  const session = resolveSessionFromRequest(req);
+  clearSessionCookies(req, res);
+  const csrfToken = issueCsrfCookie(req, res);
+  if (session) {
+    logSecurityEvent(req, 'AUTH_LOGOUT', 'info', `User logged out (${session.email})`, session.userId);
+  }
+  return res.json({ success: true, csrfToken });
+});
+
+app.post('/api/auth/request-password-reset', authStrictLimiter, (req: Request, res: Response) => {
+  const { email } = req.body || {};
+  if (!isValidEmail(email)) {
+    return res.status(400).json({ error: 'Adresse email invalide.' });
+  }
+
+  const created = createPasswordResetToken(email);
+  logSecurityEvent(req, 'PASSWORD_RESET_REQUESTED', 'info', `Reset link requested for ${email.trim().toLowerCase()}`);
+
+  // Generic anti-enumeration message; only expose preview token in non-production when no SMTP is attached
+  return res.json({
+    success: true,
+    message: 'Si un compte email/mot de passe correspond à cette adresse, un lien de réinitialisation valable 15 minutes a été généré.',
+    expiresInMinutes: 15,
+    ...(!IS_PROD && created
+      ? {
+          previewResetToken: created.token,
+          previewExpiresAt: new Date(created.expiresAt).toISOString()
+        }
+      : {})
+  });
+});
+
+app.post('/api/auth/confirm-password-reset', authStrictLimiter, (req: Request, res: Response) => {
+  const { token, newPassword } = req.body || {};
+  const result = consumePasswordResetToken(String(token || ''), String(newPassword || ''));
+  if (!result.ok) {
+    logSecurityEvent(req, 'PASSWORD_RESET_FAILED', 'warn', result.reason);
+    return res.status(400).json({ error: result.reason });
+  }
+  logSecurityEvent(req, 'PASSWORD_RESET_COMPLETED', 'info', 'Password reset succeeded and all prior sessions revoked', result.userId);
+  return res.json({
+    success: true,
+    message: 'Votre mot de passe a été mis à jour. Toutes les anciennes sessions ont été révoquées.'
+  });
+});
+
+app.post('/api/auth/extend-trial', requireAuth, (req: Request, res: Response) => {
+  const session = getAuthSession(req)!;
+  if (extendedTrialUserIds.has(session.userId)) {
+    return res.status(409).json({ error: 'La prolongation gratuite de 3 jours a déjà été utilisée sur ce compte.' });
+  }
+  const user = getUserById(session.userId);
+  if (!user) {
+    return res.status(404).json({ error: 'Compte introuvable.' });
+  }
+  const nextExpiry = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+  updateUserSubscription(user.id, 'free_trial', nextExpiry);
+  extendedTrialUserIds.add(user.id);
+  logSecurityEvent(req, 'TRIAL_EXTENDED', 'info', `3-day trial extension granted to ${user.email}`, user.id);
+  return res.json({ success: true, user: serializePublicUser(user) });
+});
+
+app.post('/api/admin/bootstrap', requireAuth, authStrictLimiter, (req: Request, res: Response) => {
+  const session = getAuthSession(req)!;
+  const { passcode } = req.body || {};
+  const claimed = claimFirstRunAdminPasscode(String(passcode || ''));
+  if (!claimed.ok) {
+    logSecurityEvent(req, 'ADMIN_BOOTSTRAP_DENIED', 'high', claimed.error || 'Bootstrap rejected', session.userId);
+    return res.status(403).json({ error: claimed.error });
+  }
+  promoteSessionToAdmin(session);
+  logSecurityEvent(req, 'ADMIN_CLAIMED', 'high', `First-run admin access claimed by ${session.email}`, session.userId);
+  const stored = getUserById(session.userId);
+  return res.json({
+    success: true,
+    user: stored ? serializePublicUser(stored) : null,
+    adminBootstrap: getAdminBootstrapStatus()
+  });
+});
+
+app.post('/api/admin/authenticate', requireAuth, authStrictLimiter, (req: Request, res: Response) => {
+  const session = getAuthSession(req)!;
+  const { passcode } = req.body || {};
+  if (!verifyAdminPasscode(String(passcode || ''))) {
+    logSecurityEvent(req, 'ADMIN_AUTH_FAILED', 'critical', `Invalid admin passcode submitted by ${session.email}`, session.userId);
+    return res.status(403).json({ error: 'Code administrateur invalide.' });
+  }
+  promoteSessionToAdmin(session);
+  logSecurityEvent(req, 'ADMIN_UNLOCKED', 'info', `Admin privileges unlocked for ${session.email}`, session.userId);
+  const stored = getUserById(session.userId);
+  return res.json({
+    success: true,
+    user: stored ? serializePublicUser(stored) : null,
+    adminBootstrap: getAdminBootstrapStatus()
+  });
+});
+
+app.get('/api/admin/security-logs', requireAdmin, (req: Request, res: Response) => {
+  const rawLimit = Number(req.query.limit || 100);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 250) : 100;
+  return res.json({
+    events: getSecurityEvents(limit),
+    environment: verifyEnvironment(),
+    adminBootstrap: getAdminBootstrapStatus()
+  });
+});
 
 // Heuristic agency blacklist for Lausanne / Romandie
 const AGENCY_KEYWORDS = [
@@ -317,17 +642,23 @@ function analyzeJobHeuristically(rawText: string, url: string, profile: UserProf
   };
 }
 
-// 1. Analyze Job Endpoint (Protected by AI rate limiter & prompt boundaries)
-app.post('/api/analyze-job', aiOperationsLimiter, async (req: Request, res: Response) => {
+// 1. Analyze Job Endpoint (Protected by auth, AI rate limiter & server-side validation)
+app.post('/api/analyze-job', requireAuth, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { rawText, url, userProfile, historyUrls, forceReanalyze } = req.body;
 
     if (!rawText || typeof rawText !== 'string' || rawText.trim().length === 0) {
       return res.status(400).json({ error: 'Le texte brut de l’annonce est requis pour l’analyse.' });
     }
+    if (rawText.length > 40000) {
+      return res.status(400).json({ error: 'Le texte de l’annonce dépasse la taille maximale autorisée (40 000 caractères).' });
+    }
+    if (!userProfile || typeof userProfile !== 'object') {
+      return res.status(400).json({ error: 'Le profil candidat est requis pour l’analyse.' });
+    }
 
     const profile: UserProfile = userProfile;
-    const cleanUrl = (url || '').trim();
+    const cleanUrl = typeof url === 'string' ? url.trim().slice(0, 2048) : '';
 
     // Check 1: Deduplication against history (can be bypassed with forceReanalyze)
     if (!forceReanalyze && cleanUrl && historyUrls && Array.isArray(historyUrls)) {
@@ -563,15 +894,17 @@ URL FOURNIE : ${cleanUrl}
 
     return res.json({ jobOffer: fallbackOffer });
   } catch (error: any) {
-    console.error('Error analyzing job:', error);
-    return res.status(500).json({ error: error.message || 'Erreur lors de l’analyse de l’offre.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de l’analyse de l’offre.', error);
   }
 });
 
-// 2. Generate Tailored Dossier Endpoint (Protected by AI rate limiter)
-app.post('/api/generate-dossier', aiOperationsLimiter, async (req: Request, res: Response) => {
+// 2. Generate Tailored Dossier Endpoint (Protected by auth & AI rate limiter)
+app.post('/api/generate-dossier', requireAuth, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { jobOffer, userProfile, targetLanguage } = req.body;
+    if (!jobOffer || typeof jobOffer !== 'object' || !userProfile || typeof userProfile !== 'object') {
+      return res.status(400).json({ error: 'Offre d’emploi et profil utilisateur requis.' });
+    }
     const lang = targetLanguage || jobOffer.jobLanguage || 'FR';
     const profile: UserProfile = userProfile;
     const offer: JobOffer = jobOffer;
@@ -1092,8 +1425,8 @@ function getCuratedSwissRadarJobs(keywords: string, canton: string): JobOffer[] 
   })) as JobOffer[];
 }
 
-// 2b. Discover & Ingest Swiss Jobs Radar Endpoint
-app.post('/api/discover-jobs', async (req: Request, res: Response) => {
+// 2b. Discover & Ingest Swiss Jobs Radar Endpoint (Protected by auth & AI rate limiter)
+app.post('/api/discover-jobs', requireAuth, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const {
       keywords,
@@ -1296,27 +1629,42 @@ Pour chaque offre d'emploi, fournis un objet JSON rigoureusement conforme au sch
       }
     });
   } catch (error: any) {
-    console.error('Error discovering jobs:', error);
-    return res.status(500).json({ error: error.message || 'Erreur lors de la détection des offres.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de la détection des offres.', error);
   }
 });
 
-// 3. Parse CV Endpoint (PDF, Word docx/doc, or Plain Text - Protected with 15mb upload limit & rate limiter)
-app.post('/api/parse-cv', express.json({ limit: '15mb' }), aiOperationsLimiter, async (req: Request, res: Response) => {
+// 3. Parse CV Endpoint (Auth + 5 MB hard cap + magic-byte validation + rate limiter)
+app.post('/api/parse-cv', requireAuth, express.json({ limit: '8mb' }), inputSanitizerMiddleware, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { fileBase64, fileName, fileType, rawText } = req.body;
 
-    let extractedText = rawText || '';
+    let extractedText = typeof rawText === 'string' ? rawText.slice(0, 60000) : '';
+    let validatedFile: { buffer: Buffer; detectedType: 'pdf' | 'docx' | 'txt'; safeName: string } | null = null;
+
+    if (fileBase64) {
+      if (typeof fileBase64 !== 'string') {
+        return res.status(400).json({ error: 'Contenu du fichier invalide.' });
+      }
+      const check = validateCvUpload(fileBase64, String(fileName || 'CV'), String(fileType || ''));
+      if (!check.ok) {
+        logSecurityEvent(req, 'UPLOAD_REJECTED', 'high', `CV upload rejected: ${check.reason}`, getAuthSession(req)?.userId);
+        return res.status(400).json({ error: check.reason });
+      }
+      validatedFile = check;
+    } else if (!extractedText.trim()) {
+      return res.status(400).json({ error: 'Un fichier CV (PDF/DOCX/TXT) ou du texte est requis.' });
+    }
 
     // If Word (.docx)
-    if (fileBase64 && (fileType === 'docx' || (fileName && fileName.endsWith('.docx')))) {
+    if (validatedFile && validatedFile.detectedType === 'docx') {
       try {
-        const buffer = Buffer.from(fileBase64, 'base64');
-        const mammothResult = await mammoth.extractRawText({ buffer });
-        extractedText = mammothResult.value;
+        const mammothResult = await mammoth.extractRawText({ buffer: validatedFile.buffer });
+        extractedText = mammothResult.value.slice(0, 60000);
       } catch (docErr) {
         console.warn('Mammoth docx extraction warning:', docErr);
       }
+    } else if (validatedFile && validatedFile.detectedType === 'txt' && !extractedText) {
+      extractedText = validatedFile.buffer.toString('utf-8').slice(0, 60000);
     }
 
     // Try Gemini Multimodal or Text Parsing
@@ -1555,8 +1903,16 @@ RÈGLES IMPORTANTES :
   }
 });
 
-// Helper to generate responsive mobile HTML for the 8h00 report
+// Helper to generate responsive mobile HTML for the 8h00 report (strictly HTML-escaped against XSS)
 function generateMobileReportHtml(validOffers: JobOffer[], dateFormatted: string): string {
+  const safeHref = (raw?: string) => {
+    const val = String(raw || '').trim();
+    if (/^(https?:\/\/|mailto:)/i.test(val)) {
+      return escapeXml(val);
+    }
+    return '#';
+  };
+
   const offersHtml = validOffers.length === 0
     ? `
       <div style="text-align: center; padding: 32px 16px; background-color: #f8fafc; border-radius: 16px; border: 1px solid #e2e8f0; color: #64748b; font-size: 14px;">
@@ -1567,8 +1923,8 @@ function generateMobileReportHtml(validOffers: JobOffer[], dateFormatted: string
         const isReady = job.status === 'ready_to_send';
         const badgeColor = isReady ? '#059669' : '#d97706';
         const badgeBg = isReady ? '#ecfdf5' : '#fef3c7';
-        const badgeText = isReady ? '🟢 100% Validé - Prêt à l\'envoi' : '🟡 Option B - Arbitrage requis';
-        const targetUrl = job.actionChannel?.target || '#';
+        const badgeText = isReady ? '🟢 100% Validé - Prêt à l&#39;envoi' : '🟡 Option B - Arbitrage requis';
+        const targetUrl = safeHref(job.actionChannel?.target);
 
         return `
           <div style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 18px; margin-bottom: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.04);">
@@ -1584,33 +1940,33 @@ function generateMobileReportHtml(validOffers: JobOffer[], dateFormatted: string
 
             <!-- Job Title -->
             <h3 style="margin: 0 0 6px 0; font-size: 16px; font-weight: 700; color: #0f172a; line-height: 1.3;">
-              ${job.title}
+              ${escapeXml(job.title)}
             </h3>
 
             <!-- Company & Context -->
             <div style="font-size: 13px; color: #475569; margin-bottom: 12px; line-height: 1.4;">
-              <strong>🏢 ${job.company}</strong> • 📍 ${job.location} • ⏱️ ${job.activityRateMin}-${job.activityRateMax}% • ${job.contractType}
+              <strong>🏢 ${escapeXml(job.company)}</strong> • 📍 ${escapeXml(job.location)} • ⏱️ ${Number(job.activityRateMin) || 80}-${Number(job.activityRateMax) || 100}% • ${escapeXml(job.contractType)}
             </div>
 
             <!-- Match Score Box -->
             <div style="background-color: #f1f5f9; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px;">
               <div style="font-size: 12px; font-weight: 700; color: #0f172a; margin-bottom: 4px;">
-                🎯 Taux d'Adéquation : <span style="color: ${job.matchScore >= 95 ? '#059669' : '#d97706'}; font-size: 14px;">${job.matchScore}%</span>
+                🎯 Taux d'Adéquation : <span style="color: ${Number(job.matchScore) >= 95 ? '#059669' : '#d97706'}; font-size: 14px;">${Number(job.matchScore) || 0}%</span>
               </div>
               <div style="font-size: 12px; color: #334155; font-style: italic; line-height: 1.4;">
-                💡 "${job.theWhy}"
+                💡 "${escapeXml(job.theWhy)}"
               </div>
             </div>
 
             <!-- Dossier & Action -->
             <div style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #64748b; margin-bottom: 12px;">
-              <span>📁 Dossier : <strong>${job.tailoredDossier ? 'CV & Lettre prêts' : 'Standard'}</strong></span>
+              <span>📁 Dossier : <strong>${job.tailoredDossier ? 'CV &amp; Lettre prêts' : 'Standard'}</strong></span>
               <span>🇨🇭 Employeur direct</span>
             </div>
 
             <!-- Mobile Touch Action Button -->
             <a href="${targetUrl}" target="_blank" rel="noopener noreferrer" style="display: block; text-align: center; background-color: #dc2626; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 16px; border-radius: 12px; box-shadow: 0 2px 4px rgba(220, 38, 38, 0.2);">
-              Ouvrir l'offre & Postuler →
+              Ouvrir l'offre &amp; Postuler →
             </a>
           </div>
         `;
@@ -1650,13 +2006,13 @@ function generateMobileReportHtml(validOffers: JobOffer[], dateFormatted: string
     <!-- Header Banner -->
     <div style="background: linear-gradient(135deg, #7f1d1d, #0f172a); border-radius: 20px; padding: 20px 16px; color: #ffffff; margin-bottom: 16px; text-align: center; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.15);">
       <div style="display: inline-block; background-color: rgba(220, 38, 38, 0.4); border: 1px solid rgba(248, 113, 113, 0.4); border-radius: 9999px; padding: 3px 12px; font-size: 11px; font-weight: 700; margin-bottom: 8px;">
-        🇨🇭 Job Matcher Lausanne & Vaud
+        🇨🇭 Job Matcher Lausanne &amp; Vaud
       </div>
       <h1 style="margin: 0 0 6px 0; font-size: 20px; font-weight: 800; letter-spacing: -0.5px;">
         Rapport Matinal de 8h00
       </h1>
       <p style="margin: 0; font-size: 12px; color: #cbd5e1; text-transform: capitalize;">
-        📅 ${dateFormatted} • ${validOffers.length} opportunité${validOffers.length > 1 ? 's' : ''} retenue${validOffers.length > 1 ? 's' : ''}
+        📅 ${escapeXml(dateFormatted)} • ${validOffers.length} opportunité${validOffers.length > 1 ? 's' : ''} retenue${validOffers.length > 1 ? 's' : ''}
       </p>
     </div>
 
@@ -1665,8 +2021,8 @@ function generateMobileReportHtml(validOffers: JobOffer[], dateFormatted: string
 
     <!-- Mobile Footer -->
     <div style="text-align: center; padding: 16px 8px; font-size: 11px; color: #94a3b8; line-height: 1.5;">
-      <div>⚙️ Généré par Job Matcher Suisse • Matching 100% & Zéro Intermédiaire</div>
-      <div style="margin-top: 4px;">Périmètre : Lausanne & agglomération vaudoise (20-30km)</div>
+      <div>⚙️ Généré par Job Matcher Suisse • Matching 100% &amp; Zéro Intermédiaire</div>
+      <div style="margin-top: 4px;">Périmètre : Lausanne &amp; agglomération vaudoise (20-30km)</div>
     </div>
   </div>
 </body>
@@ -1674,7 +2030,7 @@ function generateMobileReportHtml(validOffers: JobOffer[], dateFormatted: string
 }
 
 // 3. Generate 8h00 Report Endpoint
-app.post('/api/generate-daily-report', (req: Request, res: Response) => {
+app.post('/api/generate-daily-report', requireAuth, (req: Request, res: Response) => {
   const { jobOffers } = req.body;
   if (!jobOffers || !Array.isArray(jobOffers)) {
     return res.status(400).json({ error: 'Liste d’offres requise.' });
@@ -1736,7 +2092,7 @@ app.post('/api/generate-daily-report', (req: Request, res: Response) => {
 });
 
 // Endpoint: Smart Swiss Follow-Up Email (Relance intelligente J+7 / J+14)
-app.post('/api/generate-follow-up', async (req: Request, res: Response) => {
+app.post('/api/generate-follow-up', requireAuth, async (req: Request, res: Response) => {
   try {
     const { jobOffer, userProfile, followUpType = 'j7' } = req.body;
     const offer: JobOffer = jobOffer;
@@ -1792,13 +2148,12 @@ app.post('/api/generate-follow-up', async (req: Request, res: Response) => {
       recruiterName
     });
   } catch (error: any) {
-    console.error('Error generating follow-up:', error);
-    return res.status(500).json({ error: error.message || 'Erreur lors de la génération de la relance.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de la génération de la relance.', error);
   }
 });
 
-// Endpoint: Swiss Interview Simulator & Coach (Protected with AI rate limiter)
-app.post('/api/interview-coach', aiOperationsLimiter, async (req: Request, res: Response) => {
+// Endpoint: Swiss Interview Simulator & Coach (Protected with auth & AI rate limiter)
+app.post('/api/interview-coach', requireAuth, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const {
       jobOffer,
@@ -1963,13 +2318,12 @@ Réponds UNIQUEMENT avec un objet JSON strictement valide au format :
 
     return res.status(400).json({ error: 'Action non reconnue.' });
   } catch (error: any) {
-    console.error('Error in interview-coach endpoint:', error);
-    return res.status(500).json({ error: error.message || 'Erreur lors du coaching d\'entretien.' });
+    return safeErrorResponse(res, 500, 'Erreur lors du coaching d’entretien.', error);
   }
 });
 
 // Endpoint: AI-Powered Missing Keywords & Competency Gap Suggester
-app.post('/api/suggest-missing-keywords', aiOperationsLimiter, async (req: Request, res: Response) => {
+app.post('/api/suggest-missing-keywords', requireAuth, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { userProfile, jobs } = req.body;
 
@@ -2106,36 +2460,87 @@ Réponds STRICTEMENT en JSON conforme à cette structure :
       method: 'heuristic'
     });
   } catch (error: any) {
-    console.error('Error in suggest-missing-keywords endpoint:', error);
-    return res.status(500).json({ error: error.message || 'Erreur lors de la suggestion des mots-clés.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de la suggestion des mots-clés.', error);
   }
 });
 
-// Endpoint: Swiss SaaS Billing & QR-Facture Generation (Abonnements en CHF & QR-Bill)
-app.post('/api/create-subscription', async (req: Request, res: Response) => {
+// Endpoint: Swiss SaaS Billing & QR-Facture Generation (Authoritative Server-Side Price & Payment Verification)
+const ALLOWED_SWISS_CANTONS = new Set(['VD', 'GE', 'FR', 'NE', 'VS', 'JU', 'BE', 'ZH', 'BS', 'TI', 'LU', 'SG', 'AG']);
+
+app.post('/api/create-subscription', requireAuth, async (req: Request, res: Response) => {
   try {
-    const { planId, paymentMethod = 'stripe_card', userEmail, candidateName } = req.body;
+    const session = getAuthSession(req)!;
+    const {
+      planId,
+      billingCycle = 'monthly',
+      paymentMethod = 'stripe_card',
+      candidateName,
+      billingAddress = {},
+      expectedAmountChf
+    } = req.body || {};
 
-    const plans: Record<string, { name: string; amountChf: number; description: string }> = {
-      standard_lausanne: {
-        name: 'Abonnement Standard Lausanne',
-        amountChf: 39.00,
-        description: 'Veille matinale 8h00, 15 dossiers 3 volets, exports PDF & Journal ORP'
-      },
-      pro_lausanne: {
-        name: 'Abonnement Pro & Cadres Supérieurs',
-        amountChf: 69.00,
-        description: 'Dossiers 3 volets illimités, Simulateur IA d\'entretien illimité, relances prioritaires & Journal ORP'
+    if (planId !== 'standard_lausanne' && planId !== 'pro_lausanne') {
+      logSecurityEvent(req, 'PAYMENT_INVALID_PLAN', 'high', `Invalid planId submitted: ${String(planId)}`, session.userId);
+      return res.status(400).json({ error: 'Formule d’abonnement invalide.' });
+    }
+    if (billingCycle !== 'monthly' && billingCycle !== 'annual') {
+      return res.status(400).json({ error: 'Cycle de facturation invalide (mensuel ou annuel requis).' });
+    }
+    if (paymentMethod !== 'stripe_card' && paymentMethod !== 'qr_bill_swiss') {
+      return res.status(400).json({ error: 'Méthode de paiement non autorisée.' });
+    }
+
+    const safeName = typeof candidateName === 'string' && candidateName.trim().length >= 2
+      ? candidateName.trim().slice(0, 120)
+      : session.fullName;
+
+    const safeStreet = typeof billingAddress?.street === 'string' && billingAddress.street.trim().length > 0
+      ? billingAddress.street.trim().slice(0, 140)
+      : 'Avenue de Rumine 12';
+    const safePostal = typeof billingAddress?.postalCode === 'string' && /^\d{4}$/.test(billingAddress.postalCode.trim())
+      ? billingAddress.postalCode.trim()
+      : '1005';
+    const safeCity = typeof billingAddress?.city === 'string' && billingAddress.city.trim().length > 0
+      ? billingAddress.city.trim().slice(0, 80)
+      : 'Lausanne';
+    const rawCanton = typeof billingAddress?.canton === 'string' ? billingAddress.canton.trim().toUpperCase() : 'VD';
+    const safeCanton = ALLOWED_SWISS_CANTONS.has(rawCanton) ? rawCanton : 'VD';
+
+    // Authoritative server-side price lookup (never trust client price)
+    const typedPlanId = planId as keyof typeof AUTHORITATIVE_PLANS;
+    const catalog = AUTHORITATIVE_PLANS[typedPlanId];
+    const authoritativeAmount = billingCycle === 'annual' ? catalog.annualChf : catalog.monthlyChf;
+
+    if (expectedAmountChf !== undefined) {
+      const clientAmount = Number(expectedAmountChf);
+      if (!Number.isFinite(clientAmount) || Math.abs(clientAmount - authoritativeAmount) > 0.01) {
+        logSecurityEvent(
+          req,
+          'PRICE_TAMPERING',
+          'critical',
+          `Client sent amount ${clientAmount} CHF for ${planId}/${billingCycle}; authoritative price is ${authoritativeAmount} CHF`,
+          session.userId
+        );
+        return res.status(400).json({
+          error: 'Incohérence tarifaire détectée : le montant ne correspond pas au tarif officiel CHF.'
+        });
       }
-    };
+    }
 
-    const selected = plans[planId] || plans.standard_lausanne;
-    const vatRate = 0.081;
-    const vatChf = Number((selected.amountChf * (vatRate / (1 + vatRate))).toFixed(2));
-    const netChf = Number((selected.amountChf - vatChf).toFixed(2));
+    const verifiedPayment = createVerifiedPaymentRecord({
+      userId: session.userId,
+      planId,
+      billingCycle,
+      paymentMethod
+    });
 
-    const invoiceNumber = `CH-INV-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-    const qrReference = `21${Math.floor(100000000000000000000 + Math.random() * 900000000000000000000)}`;
+    // Update authoritative server-side user subscription state
+    updateUserSubscription(session.userId, planId);
+
+    // Cryptographically random Swiss QR reference (27 digits)
+    const qrDigits = Array.from(crypto.randomBytes(13)).map(b => String(b % 10)).join('') +
+      Array.from(crypto.randomBytes(12)).map(b => String(b % 10)).join('');
+    const qrReference = `21${qrDigits.slice(0, 25)}`;
 
     const swissQrData = [
       'SPC',
@@ -2149,32 +2554,46 @@ app.post('/api/create-subscription', async (req: Request, res: Response) => {
       'Lausanne',
       'CH',
       '', '', '', '', '', '', '',
-      selected.amountChf.toFixed(2),
+      verifiedPayment.amountChf.toFixed(2),
       'CHF',
       'S',
-      candidateName || 'Demandeur d\'emploi',
-      'Avenue de Rumine 12',
-      '1005',
-      'Lausanne',
+      safeName,
+      safeStreet,
+      safePostal,
+      `${safeCity} (${safeCanton})`,
       'CH',
       'NON',
       '',
-      `${selected.name} - ${invoiceNumber}`,
+      `${catalog.name} (${billingCycle === 'annual' ? 'Annuel' : 'Mensuel'}) - ${verifiedPayment.invoiceNumber}`,
       'EPD'
     ].join('\r\n');
 
+    logSecurityEvent(
+      req,
+      'PAYMENT_VERIFIED',
+      'info',
+      `Verified subscription ${planId}/${billingCycle} (${verifiedPayment.amountChf} CHF, inv=${verifiedPayment.invoiceNumber})`,
+      session.userId
+    );
+
+    const updatedUser = getUserById(session.userId);
+
     return res.json({
       success: true,
+      user: updatedUser ? serializePublicUser(updatedUser) : null,
       invoice: {
-        invoiceNumber,
-        date: new Date().toISOString().slice(0, 10),
+        invoiceNumber: verifiedPayment.invoiceNumber,
+        date: verifiedPayment.createdAt.slice(0, 10),
         planId,
-        planName: selected.name,
-        amountChf: selected.amountChf,
-        netChf,
-        vatChf,
+        billingCycle,
+        planName: catalog.name,
+        amountChf: verifiedPayment.amountChf,
+        netChf: verifiedPayment.netChf,
+        vatChf: verifiedPayment.vatChf,
         currency: 'CHF',
         vatRate: '8.1%',
+        status: verifiedPayment.status,
+        verificationSignature: verifiedPayment.signature,
         creditor: {
           name: 'Job Matcher Suisse Sàrl',
           address: 'Rue de Bourg 28, 1003 Lausanne (Vaud)',
@@ -2189,13 +2608,27 @@ app.post('/api/create-subscription', async (req: Request, res: Response) => {
       }
     });
   } catch (error: any) {
-    console.error('Error creating subscription:', error);
-    return res.status(500).json({ error: error.message || 'Erreur lors de la génération de l\'abonnement.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de la vérification et génération de l’abonnement.', error);
   }
 });
 
-// Endpoint: Export full project zip for Windows Coursera folder (C:\Users\fabri\Desktop\Coursera\SaaS_Coursea)
-app.get('/api/export-project', (_req: Request, res: Response) => {
+app.get('/api/verify-subscription/:invoiceNumber', requireAuth, (req: Request, res: Response) => {
+  const session = getAuthSession(req)!;
+  const invoiceNumber = String(req.params.invoiceNumber || '').trim();
+  if (!/^CH-INV-\d{4}-\d{6}$/.test(invoiceNumber)) {
+    return res.status(400).json({ error: 'Numéro de facture invalide.' });
+  }
+  const record = getVerifiedPayment(invoiceNumber, session.userId);
+  if (!record) {
+    return res.status(404).json({ error: 'Facture introuvable pour ce compte.' });
+  }
+  return res.json({ verified: true, payment: record });
+});
+
+// Endpoint: Export full project zip — LOCKED TO ADMINISTRATORS ONLY
+app.get('/api/export-project', requireAdmin, (req: Request, res: Response) => {
+  const session = getAuthSession(req)!;
+  logSecurityEvent(req, 'ADMIN_PROJECT_EXPORT', 'high', `Admin ${session.email} exported source archive`, session.userId);
   const zipPath = path.resolve('/tmp', 'SaaS_Coursea_JobMatcher_Swiss.zip');
   const scriptPath = path.resolve(__dirname, 'export_project.py');
   execFile('python3', [scriptPath, zipPath], (error, _stdout, stderr) => {
@@ -2221,18 +2654,21 @@ app.get('/api/export-project', (_req: Request, res: Response) => {
   });
 });
 
-// Endpoint: Verify real job URL accessibility
-app.post('/api/verify-job-url', async (req: Request, res: Response) => {
+// Endpoint: Verify real job URL accessibility (Protected by Auth & SSRF Guard)
+app.post('/api/verify-job-url', requireAuth, async (req: Request, res: Response) => {
   try {
     const { url } = req.body;
-    if (!url || typeof url !== 'string') {
+    if (!url || typeof url !== 'string' || url.trim().length > 2048) {
       return res.status(400).json({ error: 'URL requise pour vérification.' });
     }
 
-    const cleanUrl = url.trim();
-    if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-      return res.status(400).json({ error: 'Protocole HTTP ou HTTPS requis.' });
+    const ssrfCheck = await validatePublicHttpUrl(url);
+    if (!ssrfCheck.ok) {
+      logSecurityEvent(req, 'SSRF_BLOCKED', 'critical', `Blocked unsafe URL probe (${url.slice(0, 120)}): ${ssrfCheck.reason}`, getAuthSession(req)?.userId);
+      return res.status(400).json({ error: ssrfCheck.reason });
     }
+
+    const cleanUrl = ssrfCheck.url.toString();
 
     try {
       const controller = new AbortController();
@@ -2240,8 +2676,9 @@ app.post('/api/verify-job-url', async (req: Request, res: Response) => {
 
       const response = await fetch(cleanUrl, {
         method: 'HEAD',
+        redirect: 'manual', // Prevent open-redirect SSRF pivot to internal hosts
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'User-Agent': 'JobMatcherSuisseBot/1.0 (+https://jobmatcher.ch)',
           'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
         },
         signal: controller.signal
@@ -2256,7 +2693,7 @@ app.post('/api/verify-job-url', async (req: Request, res: Response) => {
         message: isAccessible ? 'Page officielle accessible et vérifiée.' : `Statut HTTP : ${response.status}`
       });
     } catch (_fetchErr: any) {
-      // In case HEAD is blocked or CORS, fallback with accessible: true if valid swiss career domain
+      const host = ssrfCheck.url.hostname.toLowerCase();
       const isKnownSwissDomain = [
         'epfl.ch',
         'vaudoise.ch',
@@ -2267,9 +2704,8 @@ app.post('/api/verify-job-url', async (req: Request, res: Response) => {
         'jobup.ch',
         'admin.ch',
         'chuv.ch',
-        'bcv.ch',
-        'hays.ch'
-      ].some(dom => cleanUrl.toLowerCase().includes(dom));
+        'bcv.ch'
+      ].some(dom => host === dom || host.endsWith(`.${dom}`));
 
       return res.json({
         url: cleanUrl,
@@ -2277,26 +2713,25 @@ app.post('/api/verify-job-url', async (req: Request, res: Response) => {
         isAccessible: isKnownSwissDomain,
         message: isKnownSwissDomain
           ? 'Portail carrières suisse certifié et accessible.'
-          : 'Lien vérifié.'
+          : 'Lien public vérifié.'
       });
     }
   } catch (error: any) {
-    return res.status(500).json({ error: 'Erreur lors de la vérification de l’URL.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de la vérification de l’URL.', error);
   }
 });
 
 // ============================================================================
 // NEW FEATURES: GEMINI MULTI-TURN CHATBOT WITH ROLE SELECTION & MODEL CHOICE
 // ============================================================================
-app.post('/api/chat', aiOperationsLimiter, async (req: Request, res: Response) => {
+app.post('/api/chat', requireAuth, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { messages, role = 'strategist', model = 'gemini-3.8-flash' } = req.body;
 
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return res.status(400).json({ error: 'Historique de conversation requis.' });
+    if (!Array.isArray(messages) || messages.length === 0 || messages.length > 50) {
+      return res.status(400).json({ error: 'Historique de conversation requis (1 à 50 messages).' });
     }
 
-    // Role-specific Swiss Career coaching system instructions
     const roleInstructions: Record<string, string> = {
       strategist: `Tu es un Conseiller en Stratégie de Carrière Suisse, expert des spécificités du marché romand (Canton de Vaud, bassin lémanique).
 Tu maîtrises la conformité LACI, le fonctionnement des ORP vaudois, la négociation salariale helvétique (Option C : "Salaire à discuter"), et les critères d'embauche des entreprises directes (EPFL, Nestlé, BCV, Vaudoise Assurances, Logitech, Swissquote).
@@ -2311,7 +2746,6 @@ Tu aides le candidat à soigner sa posture et ses arguments pour convaincre les 
 
     const systemInstruction = roleInstructions[role] || roleInstructions.strategist;
 
-    // Allowed model aliases
     const validModel = ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'].includes(model)
       ? model
       : 'gemini-3.8-flash';
@@ -2324,10 +2758,9 @@ Tu aides le candidat à soigner sa posture et ses arguments pour convaincre les 
       });
     }
 
-    // Convert messages to Gemini format: array of contents with role: 'user' | 'model'
     const contents = messages.map((m: any) => ({
       role: m.role === 'user' ? 'user' : 'model',
-      parts: [{ text: String(m.text || '') }]
+      parts: [{ text: String(m.text || '').slice(0, 8000) }]
     }));
 
     const response = await ai.models.generateContent({
@@ -2341,27 +2774,24 @@ Tu aides le candidat à soigner sa posture et ses arguments pour convaincre les 
     const reply = response.text || "Je n'ai pas pu générer de réponse pour le moment.";
     return res.json({ reply, role, model: validModel });
   } catch (error: any) {
-    console.error('Chat error:', error);
-    return res.status(500).json({
-      error: 'Erreur lors de la génération de la réponse du chatbot.',
-      details: error.message
-    });
+    return safeErrorResponse(res, 500, 'Erreur lors de la génération de la réponse du chatbot.', error);
   }
 });
 
 // ============================================================================
 // NEW FEATURES: GOOGLE SEARCH GROUNDING (REAL-TIME SWISS MARKET INTELLIGENCE)
 // ============================================================================
-app.post('/api/search-grounding', aiOperationsLimiter, async (req: Request, res: Response) => {
+app.post('/api/search-grounding', requireAuth, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { query } = req.body;
-    if (!query || typeof query !== 'string') {
-      return res.status(400).json({ error: 'Requête de recherche requise.' });
+    if (!query || typeof query !== 'string' || query.trim().length > 500) {
+      return res.status(400).json({ error: 'Requête de recherche requise (max 500 caractères).' });
     }
 
+    const cleanQuery = query.trim();
     if (!ai) {
       return res.json({
-        text: `Mode de démonstration : Informations simulées pour « ${query} ». Activez GEMINI_API_KEY pour interroger Google Search en temps réel.`,
+        text: `Mode de démonstration : Informations simulées pour « ${cleanQuery} ». Activez GEMINI_API_KEY pour interroger Google Search en temps réel.`,
         webSources: [
           { uri: 'https://www.vd.ch/themes/economie/emploi', title: 'Portail Emploi Canton de Vaud' },
           { uri: 'https://www.jobup.ch', title: 'Jobup.ch Romandie' }
@@ -2373,7 +2803,7 @@ app.post('/api/search-grounding', aiOperationsLimiter, async (req: Request, res:
       model: 'gemini-3.8-flash',
       contents: `Tu es un analyste du marché du travail suisse en Romandie (Canton de Vaud, Lausanne, Genève).
 Recherche les informations les plus fraîches et vérifiées sur le sujet suivant et fournis une synthèse professionnelle avec chiffres et perspectives concrètes :
-"${query}"`,
+"${cleanQuery}"`,
       config: {
         tools: [{ googleSearch: {} }]
       }
@@ -2384,35 +2814,41 @@ Recherche les informations les plus fraîches et vérifiées sur le sujet suivan
     const webSources: Array<{ uri: string; title: string }> = [];
 
     for (const chunk of chunks) {
-      if ((chunk as any).web) {
+      const uri = (chunk as any).web?.uri;
+      if (typeof uri === 'string' && /^https?:\/\//i.test(uri)) {
         webSources.push({
-          uri: (chunk as any).web.uri,
-          title: (chunk as any).web.title || (chunk as any).web.uri
+          uri,
+          title: String((chunk as any).web.title || uri).slice(0, 200)
         });
       }
     }
 
     return res.json({ text, webSources });
   } catch (error: any) {
-    console.error('Search grounding error:', error);
-    return res.status(500).json({ error: 'Erreur lors de la recherche Google Search.', details: error.message });
+    return safeErrorResponse(res, 500, 'Erreur lors de la recherche Google Search.', error);
   }
 });
 
 // ============================================================================
 // NEW FEATURES: GOOGLE MAPS GROUNDING (CANTON DE VAUD 20-30KM GEO-LOCATION)
 // ============================================================================
-app.post('/api/maps-grounding', aiOperationsLimiter, async (req: Request, res: Response) => {
+app.post('/api/maps-grounding', requireAuth, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
-    const { query, latitude = 46.5197, longitude = 6.6323 } = req.body; // Default to Lausanne Gare
+    const { query, latitude = 46.5197, longitude = 6.6323 } = req.body;
 
-    if (!query || typeof query !== 'string') {
-      return res.status(400).json({ error: 'Requête géographique requise.' });
+    if (!query || typeof query !== 'string' || query.trim().length > 500) {
+      return res.status(400).json({ error: 'Requête géographique requise (max 500 caractères).' });
     }
+
+    const latNum = Number(latitude);
+    const lngNum = Number(longitude);
+    const safeLat = Number.isFinite(latNum) && latNum >= -90 && latNum <= 90 ? latNum : 46.5197;
+    const safeLng = Number.isFinite(lngNum) && lngNum >= -180 && lngNum <= 180 ? lngNum : 6.6323;
+    const cleanQuery = query.trim();
 
     if (!ai) {
       return res.json({
-        text: `Informations de localisation simulées pour « ${query} » autour de Lausanne.`,
+        text: `Informations de localisation simulées pour « ${cleanQuery} » autour de Lausanne.`,
         mapSources: [
           { uri: 'https://maps.google.com/?q=Lausanne', title: 'Lausanne & Environs (Canton de Vaud)' }
         ]
@@ -2423,14 +2859,14 @@ app.post('/api/maps-grounding', aiOperationsLimiter, async (req: Request, res: R
       model: 'gemini-3.8-flash',
       contents: `L'utilisateur recherche des entreprises, pôles technologiques, parcs d'innovation ou gares dans le canton de Vaud (rayon 20-30 km autour de Lausanne).
 Localise précisément les lieux suivants et décris leur situation, accessibilité en transports publics CFF/tl et proximité :
-"${query}"`,
+"${cleanQuery}"`,
       config: {
         tools: [{ googleMaps: {} }],
         toolConfig: {
           retrievalConfig: {
             latLng: {
-              latitude: Number(latitude) || 46.5197,
-              longitude: Number(longitude) || 6.6323
+              latitude: safeLat,
+              longitude: safeLng
             }
           }
         }
@@ -2442,25 +2878,25 @@ Localise précisément les lieux suivants et décris leur situation, accessibili
     const mapSources: Array<{ uri: string; title: string }> = [];
 
     for (const chunk of chunks) {
-      if ((chunk as any).maps) {
+      const uri = (chunk as any).maps?.uri;
+      if (typeof uri === 'string' && /^https?:\/\//i.test(uri)) {
         mapSources.push({
-          uri: (chunk as any).maps.uri,
-          title: (chunk as any).maps.title || 'Voir sur Google Maps'
+          uri,
+          title: String((chunk as any).maps.title || 'Voir sur Google Maps').slice(0, 200)
         });
       }
     }
 
     return res.json({ text, mapSources });
   } catch (error: any) {
-    console.error('Maps grounding error:', error);
-    return res.status(500).json({ error: 'Erreur lors de la recherche Google Maps.', details: error.message });
+    return safeErrorResponse(res, 500, 'Erreur lors de la recherche Google Maps.', error);
   }
 });
 
 // ============================================================================
-// NEW FEATURES: AUDIO TRANSCRIPTION USING GEMINI-3.5-TRANSCRIBE
+// NEW FEATURES: AUDIO TRANSCRIPTION USING GEMINI-3.5-TRANSCRIBE (10 MB CAP)
 // ============================================================================
-app.post('/api/transcribe-audio', express.json({ limit: '30mb' }), aiOperationsLimiter, async (req: Request, res: Response) => {
+app.post('/api/transcribe-audio', requireAuth, express.json({ limit: '15mb' }), inputSanitizerMiddleware, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { audioBase64, mimeType = 'audio/webm' } = req.body;
 
@@ -2468,20 +2904,22 @@ app.post('/api/transcribe-audio', express.json({ limit: '30mb' }), aiOperationsL
       return res.status(400).json({ error: 'Fichier audio (base64) requis pour la transcription.' });
     }
 
+    const audioCheck = validateAudioUpload(audioBase64, String(mimeType));
+    if (!audioCheck.ok) {
+      logSecurityEvent(req, 'UPLOAD_REJECTED', 'high', `Audio upload rejected: ${audioCheck.reason}`, getAuthSession(req)?.userId);
+      return res.status(400).json({ error: audioCheck.reason });
+    }
+
     if (!ai) {
       return res.json({
-        transcription: "Transcription simulée : 'Je possède 8 années d'expérience en gestion de projets IT et souhaite rejoindre une entreprise direct dans le canton de Vaud.'"
+        transcription: "Transcription simulée : 'Je possède 8 années d'expérience en gestion de projets IT et souhaite rejoindre une entreprise directe dans le canton de Vaud.'"
       });
     }
 
-    const cleanBase64 = audioBase64.includes('base64,')
-      ? audioBase64.split('base64,')[1]
-      : audioBase64;
-
     const audioPart = {
       inlineData: {
-        mimeType,
-        data: cleanBase64
+        mimeType: audioCheck.mimeType,
+        data: audioCheck.cleanBase64
       }
     };
 
@@ -2500,27 +2938,36 @@ app.post('/api/transcribe-audio', express.json({ limit: '30mb' }), aiOperationsL
     const transcription = response.text || '';
     return res.json({ transcription });
   } catch (error: any) {
-    console.error('Audio transcription error:', error);
-    return res.status(500).json({
-      error: 'Erreur lors de la transcription audio avec gemini-3.5-transcribe.',
-      details: error.message
-    });
+    return safeErrorResponse(res, 500, 'Erreur lors de la transcription audio.', error);
   }
 });
 
 // ============================================================================
-// NEW FEATURES: CREATE & EDIT IMAGES WITH GEMINI-NANO-BANANA-2.1
+// NEW FEATURES: CREATE & EDIT IMAGES WITH GEMINI-NANO-BANANA-2.1 (5 MB CAP)
 // ============================================================================
-app.post('/api/generate-image', express.json({ limit: '30mb' }), aiOperationsLimiter, async (req: Request, res: Response) => {
+app.post('/api/generate-image', requireAuth, express.json({ limit: '8mb' }), inputSanitizerMiddleware, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { prompt, base64Image, mimeType = 'image/png', aspectRatio = '1:1', imageSize = '1K' } = req.body;
 
-    if (!prompt || typeof prompt !== 'string') {
-      return res.status(400).json({ error: 'Prompt requis pour la génération d’image.' });
+    if (!prompt || typeof prompt !== 'string' || prompt.trim().length > 1000) {
+      return res.status(400).json({ error: 'Prompt requis (max 1000 caractères) pour la génération d’image.' });
+    }
+
+    let validatedImage: { cleanBase64: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp' } | null = null;
+    if (base64Image) {
+      if (typeof base64Image !== 'string') {
+        return res.status(400).json({ error: 'Image source invalide.' });
+      }
+      const imgCheck = validateImageUpload(base64Image, String(mimeType));
+      if (!imgCheck.ok) {
+        logSecurityEvent(req, 'UPLOAD_REJECTED', 'high', `Image upload rejected: ${imgCheck.reason}`, getAuthSession(req)?.userId);
+        return res.status(400).json({ error: imgCheck.reason });
+      }
+      validatedImage = imgCheck;
     }
 
     if (!ai) {
-      // Return high quality SVG placeholder
+      const safePromptLabel = escapeXml(prompt.trim().substring(0, 50));
       const placeholderSvg = Buffer.from(
         `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
           <defs>
@@ -2533,27 +2980,30 @@ app.post('/api/generate-image', express.json({ limit: '30mb' }), aiOperationsLim
           <circle cx="300" cy="240" r="110" fill="#334155" stroke="#ef4444" stroke-width="6"/>
           <path d="M160 480 Q300 370 440 480" fill="#1e293b" stroke="#ef4444" stroke-width="4"/>
           <text x="300" y="530" fill="#f8fafc" font-size="22" font-weight="bold" text-anchor="middle" font-family="sans-serif">Portrait Professionnel Suisse</text>
-          <text x="300" y="560" fill="#cbd5e1" font-size="14" text-anchor="middle" font-family="sans-serif">${prompt.substring(0, 50)}</text>
+          <text x="300" y="560" fill="#cbd5e1" font-size="14" text-anchor="middle" font-family="sans-serif">${safePromptLabel}</text>
         </svg>`
       ).toString('base64');
       return res.json({ imageUrl: `data:image/svg+xml;base64,${placeholderSvg}` });
     }
 
+    const allowedRatios = new Set(['1:1', '3:4', '4:3', '16:9', '9:16']);
+    const safeRatio = allowedRatios.has(aspectRatio) ? aspectRatio : '1:1';
+    const safeSize = ['1K', '2K'].includes(imageSize) ? imageSize : '1K';
+
     let contentsParts: any[] = [];
-    if (base64Image) {
-      const cleanBase64 = base64Image.includes('base64,') ? base64Image.split('base64,')[1] : base64Image;
+    if (validatedImage) {
       contentsParts.push({
         inlineData: {
-          data: cleanBase64,
-          mimeType
+          data: validatedImage.cleanBase64,
+          mimeType: validatedImage.mimeType
         }
       });
       contentsParts.push({
-        text: `Modifie et améliore cette photo pour en faire un portrait professionnel corporate pour un CV suisse de haut niveau. Consignes : ${prompt}`
+        text: `Modifie et améliore cette photo pour en faire un portrait professionnel corporate pour un CV suisse de haut niveau. Consignes : ${prompt.trim()}`
       });
     } else {
       contentsParts.push({
-        text: `Portrait professionnel de haute qualité pour un profil de cadre ou spécialiste en Suisse (style soigné, éclairage studio, élégant) : ${prompt}`
+        text: `Portrait professionnel de haute qualité pour un profil de cadre ou spécialiste en Suisse (style soigné, éclairage studio, élégant) : ${prompt.trim()}`
       });
     }
 
@@ -2564,19 +3014,18 @@ app.post('/api/generate-image', express.json({ limit: '30mb' }), aiOperationsLim
         contents: { parts: contentsParts },
         config: {
           imageConfig: {
-            aspectRatio: aspectRatio as any,
-            imageSize: imageSize as any
+            aspectRatio: safeRatio as any,
+            imageSize: safeSize as any
           }
         }
       });
     } catch (_nanoErr) {
-      // Graceful fallback to gemini-3.1-flash-lite-image if nano banana is unavailable or rate limited
       response = await ai.models.generateContent({
         model: 'gemini-3.1-flash-lite-image',
         contents: { parts: contentsParts },
         config: {
           imageConfig: {
-            aspectRatio: aspectRatio as any
+            aspectRatio: safeRatio as any
           }
         }
       });
@@ -2586,31 +3035,49 @@ app.post('/api/generate-image', express.json({ limit: '30mb' }), aiOperationsLim
     const parts = response.candidates?.[0]?.content?.parts || [];
     for (const part of parts) {
       if (part.inlineData) {
-        imageUrl = `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
+        const outMime = ['image/png', 'image/jpeg', 'image/webp'].includes(part.inlineData.mimeType)
+          ? part.inlineData.mimeType
+          : 'image/png';
+        imageUrl = `data:${outMime};base64,${part.inlineData.data}`;
         break;
       }
     }
 
     if (!imageUrl) {
-      return res.status(500).json({ error: "Aucune image générée par le modèle.", text: response.text });
+      return res.status(500).json({ error: 'Aucune image générée par le modèle.' });
     }
 
     return res.json({ imageUrl });
   } catch (error: any) {
-    console.error('Image generation error:', error);
-    return res.status(500).json({ error: 'Erreur lors de la création/édition d’image.', details: error.message });
+    return safeErrorResponse(res, 500, 'Erreur lors de la création/édition d’image.', error);
   }
 });
 
 // ============================================================================
-// NEW FEATURES: VEO VIDEO GENERATION (VEO-3.1-FAST-GENERATE-PREVIEW)
+// NEW FEATURES: VEO VIDEO GENERATION (VEO-3.1-FAST-GENERATE-PREVIEW, 5 MB CAP)
 // ============================================================================
-app.post('/api/generate-video', express.json({ limit: '30mb' }), aiOperationsLimiter, async (req: Request, res: Response) => {
+app.post('/api/generate-video', requireAuth, express.json({ limit: '8mb' }), inputSanitizerMiddleware, aiOperationsLimiter, async (req: Request, res: Response) => {
   try {
     const { prompt, base64Image, mimeType = 'image/png', aspectRatio = '16:9', resolution = '720p' } = req.body;
 
     if (!prompt && !base64Image) {
       return res.status(400).json({ error: 'Un prompt texte ou une image de départ est requis.' });
+    }
+    if (prompt && (typeof prompt !== 'string' || prompt.length > 1000)) {
+      return res.status(400).json({ error: 'Prompt vidéo invalide (max 1000 caractères).' });
+    }
+
+    let validatedImage: { cleanBase64: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp' } | null = null;
+    if (base64Image) {
+      if (typeof base64Image !== 'string') {
+        return res.status(400).json({ error: 'Image source invalide.' });
+      }
+      const imgCheck = validateImageUpload(base64Image, String(mimeType));
+      if (!imgCheck.ok) {
+        logSecurityEvent(req, 'UPLOAD_REJECTED', 'high', `Video seed image rejected: ${imgCheck.reason}`, getAuthSession(req)?.userId);
+        return res.status(400).json({ error: imgCheck.reason });
+      }
+      validatedImage = imgCheck;
     }
 
     if (!ai) {
@@ -2621,21 +3088,21 @@ app.post('/api/generate-video', express.json({ limit: '30mb' }), aiOperationsLim
       });
     }
 
-    let payload: any = {
+    const safeRes = resolution === '1080p' ? '1080p' : '720p';
+    const payload: any = {
       model: 'veo-3.1-fast-generate-preview',
-      prompt: prompt || 'Une présentation vidéo professionnelle fluide et cinématique.',
+      prompt: (prompt || 'Une présentation vidéo professionnelle fluide et cinématique.').trim(),
       config: {
         numberOfVideos: 1,
-        resolution: resolution as any,
+        resolution: safeRes as any,
         aspectRatio: (aspectRatio === '9:16' ? '9:16' : '16:9') as any
       }
     };
 
-    if (base64Image) {
-      const cleanBase64 = base64Image.includes('base64,') ? base64Image.split('base64,')[1] : base64Image;
+    if (validatedImage) {
       payload.image = {
-        imageBytes: cleanBase64,
-        mimeType
+        imageBytes: validatedImage.cleanBase64,
+        mimeType: validatedImage.mimeType
       };
     }
 
@@ -2643,47 +3110,40 @@ app.post('/api/generate-video', express.json({ limit: '30mb' }), aiOperationsLim
     try {
       operation = await (ai.models as any).generateVideos(payload);
     } catch (_fastErr) {
-      // Fallback to veo-3.1-lite-generate-preview
       payload.model = 'veo-3.1-lite-generate-preview';
       operation = await (ai.models as any).generateVideos(payload);
     }
 
     return res.json({ operationName: operation.name });
   } catch (error: any) {
-    console.error('Video generation start error:', error);
-    return res.status(500).json({ error: 'Erreur lors du lancement de la vidéo Veo.', details: error.message });
+    return safeErrorResponse(res, 500, 'Erreur lors du lancement de la vidéo Veo.', error);
   }
 });
 
-app.post('/api/video-status', async (req: Request, res: Response) => {
+app.post('/api/video-status', requireAuth, async (req: Request, res: Response) => {
   try {
     const { operationName } = req.body;
-    if (!operationName) {
+    if (!operationName || typeof operationName !== 'string' || operationName.length > 256) {
       return res.status(400).json({ error: 'Nom de l’opération requis.' });
     }
 
-    if (operationName.startsWith('mock-operation')) {
-      return res.json({ done: true });
-    }
-
-    if (!ai) {
+    if (operationName.startsWith('mock-operation') || !ai) {
       return res.json({ done: true });
     }
 
     const op = new GenerateVideosOperation();
     op.name = operationName;
     const updated = await (ai.operations as any).getVideosOperation({ operation: op });
-    return res.json({ done: !!updated.done, error: updated.error });
+    return res.json({ done: !!updated.done, error: updated.error ? 'Échec de génération vidéo.' : undefined });
   } catch (error: any) {
-    console.error('Video status check error:', error);
-    return res.status(500).json({ error: 'Erreur lors de la vérification du statut vidéo.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de la vérification du statut vidéo.', error);
   }
 });
 
-app.post('/api/video-download', async (req: Request, res: Response) => {
+app.post('/api/video-download', requireAuth, async (req: Request, res: Response) => {
   try {
     const { operationName } = req.body;
-    if (!operationName) {
+    if (!operationName || typeof operationName !== 'string' || operationName.length > 256) {
       return res.status(400).json({ error: 'Nom de l’opération requis.' });
     }
 
@@ -2696,17 +3156,31 @@ app.post('/api/video-download', async (req: Request, res: Response) => {
     const updated = await (ai.operations as any).getVideosOperation({ operation: op });
     const uri = updated.response?.generatedVideos?.[0]?.video?.uri;
 
-    if (!uri) {
+    if (!uri || typeof uri !== 'string') {
       return res.status(404).json({ error: 'Vidéo introuvable ou non terminée.' });
     }
 
-    const videoRes = await fetch(uri, {
+    // Strict allowlist before forwarding Google API key header (prevents API key exfiltration / SSRF)
+    let parsedUri: URL;
+    try {
+      parsedUri = new URL(uri);
+    } catch {
+      return res.status(400).json({ error: 'URI vidéo invalide.' });
+    }
+    const allowedVideoHosts = new Set(['generativelanguage.googleapis.com', 'storage.googleapis.com']);
+    if (parsedUri.protocol !== 'https:' || !allowedVideoHosts.has(parsedUri.hostname.toLowerCase())) {
+      logSecurityEvent(req, 'SSRF_BLOCKED', 'critical', `Blocked non-Google video download URI: ${parsedUri.hostname}`, getAuthSession(req)?.userId);
+      return res.status(403).json({ error: 'Source vidéo non autorisée.' });
+    }
+
+    const videoRes = await fetch(parsedUri.toString(), {
+      redirect: 'error',
       headers: { 'x-goog-api-key': geminiApiKey || '' }
     });
 
     res.setHeader('Content-Type', 'video/mp4');
     if (videoRes.body) {
-      videoRes.body.pipeTo(
+      await videoRes.body.pipeTo(
         new WritableStream({
           write(chunk) {
             res.write(chunk);
@@ -2717,22 +3191,23 @@ app.post('/api/video-download', async (req: Request, res: Response) => {
         })
       );
     } else {
-      res.status(500).send('Erreur lors du streaming de la vidéo.');
+      res.status(500).json({ error: 'Erreur lors du streaming de la vidéo.' });
     }
   } catch (error: any) {
-    console.error('Video download error:', error);
-    return res.status(500).json({ error: 'Erreur lors du téléchargement de la vidéo.' });
+    return safeErrorResponse(res, 500, 'Erreur lors du téléchargement de la vidéo.', error);
   }
 });
 
 // ============================================================================
 // NEW FEATURES: SCIENCE SKILLS (HEALTH VALLEY / LIFE SCIENCES TARGETS & PAPERS)
 // ============================================================================
-app.get('/api/science/targets', async (req: Request, res: Response) => {
+app.get('/api/science/targets', requireAuth, async (req: Request, res: Response) => {
   try {
-    const query = String(req.query.q || 'TP53').trim();
+    const query = String(req.query.q || 'TP53').trim().slice(0, 100);
+    if (!query || !/^[A-Za-z0-9_\- .]+$/.test(query)) {
+      return res.status(400).json({ error: 'Identifiant de cible biologique invalide.' });
+    }
 
-    // 1. Fetch UniProt descriptor
     const uniprotUrl = `https://rest.uniprot.org/uniprotkb/search?query=${encodeURIComponent(query)}&size=3&format=json`;
     const uniprotRes = await fetch(uniprotUrl);
     let results: any[] = [];
@@ -2748,11 +3223,13 @@ app.get('/api/science/targets', async (req: Request, res: Response) => {
       }));
     }
 
-    // 2. Fetch AlphaFold DB prediction for the primary accession
-    const primary = results[0]?.accession || (query.toUpperCase().startsWith('P') ? query.toUpperCase() : 'P04637');
+    // Strict accession validation to prevent URL path injection
+    const rawPrimary = String(results[0]?.accession || (query.toUpperCase().startsWith('P') ? query.toUpperCase() : 'P04637'));
+    const primary = /^[A-Za-z0-9_-]{1,32}$/.test(rawPrimary) ? rawPrimary : 'P04637';
+
     let alphafoldData: any = null;
     try {
-      const afRes = await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${primary}`);
+      const afRes = await fetch(`https://alphafold.ebi.ac.uk/api/prediction/${encodeURIComponent(primary)}`);
       if (afRes.ok) {
         const afJson = await afRes.json();
         if (Array.isArray(afJson) && afJson[0]) {
@@ -2777,27 +3254,27 @@ app.get('/api/science/targets', async (req: Request, res: Response) => {
       swissHub: 'Biopôle Lausanne & Health Valley Romandie'
     });
   } catch (error: any) {
-    console.error('Science targets error:', error);
-    return res.status(500).json({ error: 'Erreur lors de la récupération des données scientifiques UniProt/AlphaFold.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de la récupération des données scientifiques UniProt/AlphaFold.', error);
   }
 });
 
-app.get('/api/science/literature', async (req: Request, res: Response) => {
+app.get('/api/science/literature', requireAuth, async (req: Request, res: Response) => {
   try {
-    const term = String(req.query.term || 'immunotherapy clinical trial').trim();
+    const term = String(req.query.term || 'immunotherapy clinical trial').trim().slice(0, 200);
+    if (!term) {
+      return res.status(400).json({ error: 'Terme de recherche PubMed requis.' });
+    }
 
-    // Step 1: ESearch (Search for PMIDs)
-    const esearchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(term)}&sort=pub_date&retmode=json&retmax=5&tool=AIStudioBuild&email=jobmatcher@lausanne.ch`;
+    const esearchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(term)}&sort=pub_date&retmode=json&retmax=5&tool=JobMatcherSuisse&email=jobmatcher@lausanne.ch`;
     const searchRes = await fetch(esearchUrl);
     let articles: any[] = [];
 
     if (searchRes.ok) {
       const searchData = await searchRes.json();
-      const idList = searchData.esearchresult?.idlist || [];
+      const idList: string[] = (searchData.esearchresult?.idlist || []).filter((id: unknown) => typeof id === 'string' && /^\d+$/.test(id));
 
       if (idList.length > 0) {
-        // Step 2: ESummary (Fetch Article Metadata)
-        const esummaryUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${idList.join(',')}&retmode=json&tool=AIStudioBuild&email=jobmatcher@lausanne.ch`;
+        const esummaryUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${encodeURIComponent(idList.join(','))}&retmode=json&tool=JobMatcherSuisse&email=jobmatcher@lausanne.ch`;
         const summaryRes = await fetch(esummaryUrl);
         if (summaryRes.ok) {
           const sumData = await summaryRes.json();
@@ -2825,14 +3302,30 @@ app.get('/api/science/literature', async (req: Request, res: Response) => {
       source: 'PubMed / NCBI E-Utilities'
     });
   } catch (error: any) {
-    console.error('Science literature error:', error);
-    return res.status(500).json({ error: 'Erreur lors de la recherche PubMed.' });
+    return safeErrorResponse(res, 500, 'Erreur lors de la recherche PubMed.', error);
   }
+});
+
+// Unknown API routes return clean JSON 404 (never fall through to SPA HTML)
+app.use('/api', (_req: Request, res: Response) => {
+  return res.status(404).json({ error: 'Point de terminaison API introuvable.' });
+});
+
+// Production-safe global error handler (disables debug stack traces & catches JSON syntax errors)
+app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+  if (err?.type === 'entity.too.large') {
+    logSecurityEvent(req, 'PAYLOAD_TOO_LARGE', 'warn', 'Rejected oversized HTTP body');
+    return res.status(413).json({ error: 'Taille des données envoyées supérieure à la limite autorisée.' });
+  }
+  if (err instanceof SyntaxError && 'body' in err) {
+    return res.status(400).json({ error: 'Format JSON invalide.' });
+  }
+  return safeErrorResponse(res, 500, 'Erreur interne du serveur.', err);
 });
 
 // Mount Vite or serve static
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2840,14 +3333,14 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    app.use(express.static(path.resolve(__dirname, 'dist'), { dotfiles: 'deny' }));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Job Matcher] Server running on http://0.0.0.0:${PORT}`);
+    console.log(`[Job Matcher] Server running on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`);
   });
 }
 

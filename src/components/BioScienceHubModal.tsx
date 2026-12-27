@@ -13,6 +13,8 @@ import {
   Building,
   Award
 } from 'lucide-react';
+import { secureFetch } from '../utils/apiClient';
+import { sanitizeUrl } from '../utils/security';
 
 interface BioScienceHubModalProps {
   isOpen: boolean;
@@ -35,20 +37,23 @@ export const BioScienceHubModal: React.FC<BioScienceHubModalProps> = ({ isOpen, 
   const [literatureData, setLiteratureData] = useState<any | null>(null);
   const [isLoadingLit, setIsLoadingLit] = useState(false);
 
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
   // Fetch UniProt & AlphaFold DB prediction
   const handleFetchTargets = async () => {
     if (!targetQuery.trim() || isLoadingTargets) return;
     setIsLoadingTargets(true);
     setTargetsData(null);
+    setStatusMessage(null);
 
     try {
-      const res = await fetch(`/api/science/targets?q=${encodeURIComponent(targetQuery)}`);
+      const res = await secureFetch(`/api/science/targets?q=${encodeURIComponent(targetQuery)}`);
       if (!res.ok) throw new Error(`Erreur (${res.status})`);
       const data = await res.json();
       setTargetsData(data);
     } catch (err: any) {
       console.error('Science target error:', err);
-      alert(`Erreur lors de la récupération des données scientifiques : ${err.message}`);
+      setStatusMessage(`Erreur lors de la récupération des données scientifiques : ${err.message}`);
     } finally {
       setIsLoadingTargets(false);
     }
@@ -59,15 +64,16 @@ export const BioScienceHubModal: React.FC<BioScienceHubModalProps> = ({ isOpen, 
     if (!literatureQuery.trim() || isLoadingLit) return;
     setIsLoadingLit(true);
     setLiteratureData(null);
+    setStatusMessage(null);
 
     try {
-      const res = await fetch(`/api/science/literature?term=${encodeURIComponent(literatureQuery)}`);
+      const res = await secureFetch(`/api/science/literature?term=${encodeURIComponent(literatureQuery)}`);
       if (!res.ok) throw new Error(`Erreur (${res.status})`);
       const data = await res.json();
       setLiteratureData(data);
     } catch (err: any) {
       console.error('Science literature error:', err);
-      alert(`Erreur PubMed : ${err.message}`);
+      setStatusMessage(`Erreur PubMed : ${err.message}`);
     } finally {
       setIsLoadingLit(false);
     }
@@ -128,6 +134,12 @@ export const BioScienceHubModal: React.FC<BioScienceHubModalProps> = ({ isOpen, 
 
         {/* Body Container */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6">
+          {statusMessage && (
+            <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-700/60 text-xs text-emerald-200 flex items-center justify-between gap-2">
+              <span>{statusMessage}</span>
+              <button type="button" onClick={() => setStatusMessage(null)} className="text-emerald-400 hover:text-white cursor-pointer">✕</button>
+            </div>
+          )}
           {activeTab === 'targets' && (
             <div className="space-y-4">
               <div className="space-y-1.5">
@@ -192,7 +204,7 @@ export const BioScienceHubModal: React.FC<BioScienceHubModalProps> = ({ isOpen, 
                       <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
                         {targetsData.alphaFold.pdbUrl && (
                           <a
-                            href={targetsData.alphaFold.pdbUrl}
+                            href={sanitizeUrl(targetsData.alphaFold.pdbUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-emerald-700/60 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-medium transition-colors"
@@ -204,7 +216,7 @@ export const BioScienceHubModal: React.FC<BioScienceHubModalProps> = ({ isOpen, 
 
                         {targetsData.alphaFold.cifUrl && (
                           <a
-                            href={targetsData.alphaFold.cifUrl}
+                            href={sanitizeUrl(targetsData.alphaFold.cifUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-medium transition-colors"
@@ -218,7 +230,7 @@ export const BioScienceHubModal: React.FC<BioScienceHubModalProps> = ({ isOpen, 
                           <button
                             onClick={() => {
                               onInjectSkill(`Expertise Cible Thérapeutique : ${targetQuery.toUpperCase()}`);
-                              alert(`Compétence scientifique « ${targetQuery.toUpperCase()} » ajoutée à votre profil !`);
+                              setStatusMessage(`Compétence scientifique « ${targetQuery.toUpperCase()} » ajoutée à votre profil !`);
                             }}
                             className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 transition-colors cursor-pointer ml-auto"
                           >
@@ -255,7 +267,7 @@ export const BioScienceHubModal: React.FC<BioScienceHubModalProps> = ({ isOpen, 
                           </div>
 
                           <a
-                            href={`https://www.uniprot.org/uniprotkb/${entry.accession}/entry`}
+                            href={sanitizeUrl(`https://www.uniprot.org/uniprotkb/${encodeURIComponent(String(entry.accession || ''))}/entry`)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 px-3 py-1.5 rounded-xl flex items-center justify-center gap-1.5 font-medium transition-colors shrink-0"
@@ -358,7 +370,7 @@ export const BioScienceHubModal: React.FC<BioScienceHubModalProps> = ({ isOpen, 
                           </span>
 
                           <a
-                            href={art.url}
+                            href={sanitizeUrl(art.url)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="bg-slate-900 hover:bg-slate-800 text-emerald-400 border border-slate-800 px-3 py-1 rounded-xl flex items-center gap-1 font-semibold text-[11px] transition-colors"
